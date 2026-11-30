@@ -4,9 +4,9 @@
 
 import { redact } from './protocol.ts'
 
-export type BackendId = 'claude' | 'codex' | 'opencode' | 'werkbank'
+export type BackendId = 'claude' | 'codex' | 'opencode' | 'werkbank' | 'agy'
 
-export const BACKEND_IDS: readonly BackendId[] = ['claude', 'codex', 'opencode', 'werkbank']
+export const BACKEND_IDS: readonly BackendId[] = ['claude', 'codex', 'opencode', 'werkbank', 'agy']
 
 export type BackendSettings = {
   permissionMode: string
@@ -19,6 +19,8 @@ export type BackendSettings = {
   werkbankTokenFile?: string // `~` already resolved
   runTimeoutMin?: number // the worker's own run limit on the server
   isWindows?: boolean // relay runs on Windows: path rules for the token file (N64)
+  // agy only (contract 0001, Nachtrag 3): --sandbox, no network for commands (N227)
+  agySandbox?: boolean
 }
 
 // A failure while building the invocation: the run never starts.
@@ -108,6 +110,8 @@ export type RunOutcome = {
   usage: Usage
   error?: RunError
   remote?: RemoteRun
+  // actions agy refused because headless mode cannot ask (N233)
+  deniedActions?: string[]
 }
 
 export type ProcessResult = {
@@ -149,6 +153,7 @@ export const CHECKED_VERSIONS: Record<BackendId | 'ollama', string> = {
   opencode: '2.2.5',
   // expected, not yet checked against the built program (contract 0001, N46)
   werkbank: '0.1',
+  agy: '1.5.20',
   ollama: '0.40.13',
 }
 
@@ -762,7 +767,145 @@ export function remoteEndLine(r: RemoteRun): string | undefined {
 // failed or cancelled, or a state relay does not know (N171)
 export const isRemoteFailed = (r: RemoteRun) => WERKBANK_FAILED_STATES.includes(r.state) || !WERKBANK_STATES.includes(r.state)
 
-export const BACKENDS: Record<BackendId, Backend> = { claude, codex, opencode, werkbank }
+// ── agy (contract 0001, Nachtrag 3) ─────────────────────────────────────
+
+// relay's permissionMode → agy's --mode (N229). relay never passes
+// --dangerously-skip-permissions; `default` and anything unknown leave agy's
+// own default.
+const AGY_MODE: Record<string, string> = { acceptEdits: 'accept-edits', plan: 'plan', bypassPermissions: 'accept-edits' }
+
+// Claude rules → agy allow rules (N229). In agy 1.5.20 only `command(*)` and
+// the literal command matched (A-K7); a prefix rule is passed the way agy
+// documents it. Everything else is not applied.
+export function agyAllowRules(rules: readonly string[]): { allow: string[]; ignored: string[] } {
+  const allow: string[] = []
+  const ignored: string[] = []
+  for (const raw of rules) {
+    const rule = raw.trim()
+    if (rule === 'Bash' || rule === 'Bash(*)') {
+      allow.push('command(*)')
+      continue
+    }
+    const inner = rule.match(/^Bash\((.+)\)$/)?.[1]
+    const target = inner?.endsWith(':*') ? inner.slice(0, -2).trim() : inner?.trim()
+    if (!target || /[\r\n)]/.test(target)) ignored.push(rule)
+    else allow.push(`command(${target})`)
+  }
+  return { allow: [...new Set(allow)], ignored }
+}
+
+// The one stdin line agy reads with --input-format stream-json (A-K2); the
+// protocol goes before the task on every run (N234).
+export function agyInput(protocol: string, task: string): string {
+  return `${JSON.stringify({ event: 'user', message: { role: 'user', content: `${protocol}\n\n---\n\n${task}` } })}\n`
+}
+
+// agy's input_tokens leave the cache hits out; relay's "in" counts them (A-K4).
+function agyUsage(v: unknown): Usage {
+  const u = obj(v)
+  const input = num(u.input_tokens)
+  const cached = num(u.cache_read_tokens)
+  return clean({
+    inputTokens: input === undefined && cached === undefined ? undefined : (input ?? 0) + (cached ?? 0),
+    cachedInputTokens: cached,
+    outputTokens: num(u.output_tokens),
+    reasoningTokens: num(u.thinking_tokens),
+  })
+}
+
+export function agyErrorKind(message: string): RunError['kind'] {
+  const m = message.toLowerCase()
+  if (/conversation\b.*\bnot found/.test(m)) return 'session-not-found'
+  if (/invalid model selection|not recognized as a known model/.test(m)) return 'model'
+  if (/not signed in/.test(m)) return 'auth'
+  return classifyError(message)
+}
+
+const agy: Backend = {
+  id: 'agy',
+  capabilities: { budgetUsd: false, presetSessionId: false, inProcessOwnsGuard: false, sandbox: true, usage: 'tokens', streamsEvents: true },
+  build(spec) {
+    const mode = AGY_MODE[spec.settings.permissionMode]
+    const { allow } = agyAllowRules(spec.allowedTools)
+    const sessionId = !spec.isNew && spec.sessionId && isSafeId(spec.sessionId) ? spec.sessionId : undefined
+    // -p "" stays last: a flag after it breaks agy (A-K1). The task never
+    // goes into argv (N1, N226).
+    const argv = [
+      ...spec.bin,
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+      '--disable-slash-commands',
+      ...(mode ? ['--mode', mode] : []),
+      ...(spec.settings.agySandbox !== false ? ['--sandbox'] : []),
+      ...(spec.model ? ['--model', spec.model] : []),
+      ...(sessionId ? ['--conversation', sessionId] : []),
+      ...(allow.length ? ['--settings', JSON.stringify({ permissions: { allow } })] : []),
+      '-p',
+      '',
+    ]
+    return { argv, input: agyInput(spec.protocol, spec.task), env: {} }
+  },
+  onLine(line, acc) {
+    const [e] = jsonLines(line)
+    const su = obj(e?.step_update)
+    return e?.event === 'step_update' && su.state === 'DONE' && su.usage ? addUsage(acc, agyUsage(su.usage)) : acc
+  },
+  parse(r) {
+    let sessionId: string | undefined
+    let model: string | undefined
+    let result: Record<string, unknown> | undefined
+    let stepUsage: Usage = {}
+    let turns = 0
+    const texts = new Map<number, string>()
+    for (const e of jsonLines(r.stdout)) {
+      const su = obj(e.step_update)
+      const id = str(obj(e.init).conversation_id) ?? str(e.conversation_id) ?? str(su.conversation_id) ?? str(obj(e.result).conversation_id)
+      if (!sessionId && id && isSafeId(id)) sessionId = id
+      if (e.event === 'init') model ??= str(obj(e.init).model)
+      else if (e.event === 'step_update') {
+        if (su.step_type === 'agent_response' && typeof su.text_delta === 'string') {
+          const i = num(su.step_index) ?? -1
+          texts.set(i, (texts.get(i) ?? '') + su.text_delta)
+        }
+        if (su.state === 'DONE' && su.usage) stepUsage = addUsage(stepUsage, agyUsage(su.usage))
+        if (su.state === 'DONE' && su.step_type === 'user_input') turns++
+      } else if (e.event === 'result') result = obj(e.result)
+    }
+    // Only this run's steps: on a resumed conversation result.usage and
+    // num_turns are sums over the whole conversation (N239).
+    const usage: Usage = clean({ ...stepUsage, turns: turns || undefined })
+    if (model) usage.model = model
+    const answer =
+      (result ? str(result.response) : undefined) ??
+      [...texts.values()]
+        .map(t => t.trim())
+        .filter(Boolean)
+        .join('\n\n')
+    const status = result ? str(result.status) : undefined
+    let error: RunError | undefined
+    if (status === 'ERROR') {
+      const msg = str(result?.error) || 'agy reported an error'
+      const extra = processFailure(r)
+      error = { kind: agyErrorKind(msg), message: extra ? `${cut(msg)} · ${extra}` : cut(msg) }
+    } else if (result && status !== 'SUCCESS') error = { kind: 'unknown', message: cut(`agy ended with status ${status ?? '(none)'}`) }
+    // a nonzero exit is a failure even when an answer came first (N26)
+    else error = cliFailure(r)
+    const deniedRaw = result?.denied_actions
+    const denied = Array.isArray(deniedRaw)
+      ? (deniedRaw as unknown[])
+          .map(d => str(obj(d).action))
+          .filter((a): a is string => !!a)
+          .slice(0, 10)
+          .map(a => cut(a, 60))
+      : []
+    return { answer, sessionId, usage: clean(usage), error, ...(denied.length ? { deniedActions: denied } : {}) }
+  },
+  versionArgv: bin => [...bin, '--version'],
+}
+
+export const BACKENDS: Record<BackendId, Backend> = { claude, codex, opencode, werkbank, agy }
 
 // ── shared helpers ──────────────────────────────────────────────────────
 
@@ -771,6 +914,14 @@ export function ignoredRules(id: BackendId, eff: { effort: string; allowedTools:
   if (id === 'claude') return []
   // werkbank passes model, tools and owns on; the worker has its own worktree (N33).
   if (id === 'werkbank') return [...(eff.effort ? ['effort'] : []), ...(eff.isolation === 'worktree' ? ['isolation'] : [])]
+  // agy: only Bash rules become allow rules; deny rules did not hold (N228, N229)
+  if (id === 'agy') {
+    return [
+      ...(agyAllowRules(eff.allowedTools).ignored.length ? ['allowedTools except Bash(...)'] : []),
+      ...(eff.disallowedTools.length ? ['disallowedTools'] : []),
+      ...(eff.effort ? ['effort'] : []),
+    ]
+  }
   const out: string[] = []
   if (eff.allowedTools.length) out.push('allowedTools')
   if (id === 'codex' && eff.disallowedTools.length) out.push('disallowedTools')
@@ -834,6 +985,24 @@ export function liveLine(id: BackendId, line: string): string | undefined {
   const type = String(e.type ?? '')
   const part = obj(e.part)
   const short = (s: unknown) => cut(String(s ?? '').replace(/\s+/g, ' ').trim(), 160)
+  // agy: one line per tool start, tool error and finished step (N236)
+  if (id === 'agy') {
+    if (e.event === 'result') return `result: ${short(obj(e.result).status)}`
+    if (e.event !== 'step_update') return undefined
+    const su = obj(e.step_update)
+    const tool = obj(su.tool_info)
+    const name = String(su.tool_name ?? tool.name ?? su.step_type ?? 'step')
+    if (su.state === 'ERROR') return `✗ ${name}: ${short(obj(su.error).message ?? obj(tool.error).message ?? '')}`
+    if (su.step_type === 'tool' && su.state === 'ACTIVE') {
+      const p = obj(tool.parameters)
+      return `→ ${name}: ${short(p.CommandLine ?? p.Path ?? '')}`
+    }
+    if (su.state === 'DONE' && su.usage) {
+      const u = agyUsage(su.usage)
+      return `step done: ${tokens(u.inputTokens ?? 0)} in / ${tokens(u.outputTokens ?? 0)} out`
+    }
+    return undefined
+  }
   if (id === 'codex') {
     if (type === 'item.completed' || type === 'item.started') {
       const item = obj(e.item)

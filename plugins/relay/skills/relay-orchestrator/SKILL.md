@@ -1,11 +1,11 @@
 ---
 name: relay-orchestrator
-description: How to run persistent worker sessions with the relay plugin (tools mcp__relay__worker_send, worker_status, worker_expand): separate Claude Code, Codex or OpenCode sessions started via CLI that keep their own context per role and report back as compact relay packets. Use when the user wants long-running parallel roles (e.g. ingester, architect/system engineer, researcher) on one knowledge base or codebase, says "relay", "Worker-Sessions", "Multi-Session", "Rollen parallel arbeiten lassen", "Main-Agent steuert Sessions", "an den Ingester geben", or when work needs roles that remember earlier tasks. Also use when a "[relay] <role> · run <n> finished" message arrives. Do NOT use for one-shot parallel lookups or short searches (use ordinary subagents), for a single task that fits in this session, or inside a worker session (workers have no relay tools).
+description: How to run persistent worker sessions with the relay plugin (tools mcp__relay__worker_send, worker_status, worker_expand): separate Claude Code, Codex, OpenCode or Antigravity (agy) sessions started via CLI that keep their own context per role and report back as compact relay packets. Use when the user wants long-running parallel roles (e.g. ingester, architect/system engineer, researcher) on one knowledge base or codebase, says "relay", "Worker-Sessions", "Multi-Session", "Rollen parallel arbeiten lassen", "Main-Agent steuert Sessions", "an den Ingester geben", or when work needs roles that remember earlier tasks. Also use when a "[relay] <role> · run <n> finished" message arrives. Do NOT use for one-shot parallel lookups or short searches (use ordinary subagents), for a single task that fits in this session, or inside a worker session (workers have no relay tools).
 ---
 
 # Relay orchestrator
 
-The relay lets you, the **main agent**, hand work to **workers**: separate sessions, one per **role**, started in the background via a CLI. Each role picks its **backend**: `claude` (Claude Code, the default), `codex` (Codex CLI) or `opencode` (OpenCode, which also reaches Ollama and OpenRouter models) or `werkbank` (a Claude session on the user's Werkbank servers). A role keeps its session, and with it its context, across tasks. Workers never talk to the user or to each other; everything flows through you as **relay packets**, compact summaries that keep every essential (decisions, file changes, blockers, exact identifiers) and leave the details on disk.
+The relay lets you, the **main agent**, hand work to **workers**: separate sessions, one per **role**, started in the background via a CLI. Each role picks its **backend**: `claude` (Claude Code, the default), `codex` (Codex CLI) `opencode` (OpenCode, which also reaches Ollama and OpenRouter models), `agy` (Google Antigravity CLI, e.g. `gemini-4-neon-high`) or `werkbank` (a Claude session on the user's Werkbank servers). A role keeps its session, and with it its context, across tasks. Workers never talk to the user or to each other; everything flows through you as **relay packets**, compact summaries that keep every essential (decisions, file changes, blockers, exact identifiers) and leave the details on disk.
 
 Your two duties: **keep your own context small**, and **still know every input and every essential output**.
 
@@ -29,9 +29,9 @@ Starts the role's next run, or queues it, and returns at once. It never waits fo
 - `role`: lowercase name (`a-z 0-9 - _`). The first send creates the role.
 - `task`: the complete instruction for this run (see *Writing a task*).
 - `brief`, `owns`, `model`, `effort`, `allowedTools`, `disallowedTools`, `backend`, `isolation`: stored for the role and reused by later sends. Give them once, when creating a role, or put them in the roles file.
-- `backend`: `claude`, `codex`, `opencode` or `werkbank`. Changing it drops the role's session (the answer says so).
+- `backend`: `claude`, `codex`, `opencode`, `werkbank` or `agy`. Changing it drops the role's session (the answer says so).
 - `werkbank`: the role runs as a Claude session on the user's Werkbank servers, not on this PC. It works on the pushed state of the project's repo, on one branch `agent/relay/<role>`, and pushes there; the packet names the branch under *Needs from main* and the verify command's result under *Facts*. Use it for longer, self-contained coding tasks in repos the Werkbank knows; the task must fit in 16 KiB and the user has a day budget (jobs and minutes), so do not use it for quick lookups. The role remembers earlier runs; if the packet says "the werkbank session moved", repeat the context it needs.
-- `model`: in the backend's format. opencode needs `provider/model`, e.g. `ollama/kimi-k3:cloud` or `openrouter/<vendor>/<model>`.
+- `model`: in the backend's format. opencode needs `provider/model`, e.g. `ollama/kimi-k3:cloud` or `openrouter/<vendor>/<model>`. agy takes a name from `agy models`, e.g. `gemini-4-neon-high` (the level is part of the name; effort is not passed).
 - `isolation: "worktree"`: the role works in its own git worktree `.relay/worktrees/<role>` on branch `relay/<role>`. relay never merges it; the packet names the branch under *Needs from main*.
 - `fresh: true`: the next run starts a new session, so the role forgets everything. Only possible while the role is idle and has nothing queued.
 
@@ -47,14 +47,14 @@ Lists every role (stored and from the roles file): `working`, `queued`, `idle` o
 - no section: the whole answer, cut at `maxChars` (default 12000). Use rarely.
 - `run` defaults to the latest finished run. Old runs rotate out after the user's `keepRuns`.
 
-Everything is also on disk: `<relayDir>/runs/<role>/<slot>.full.md` (task + full answer), `.packet.json` (with `backend`, `usage` and `write_check`) and `live.log` (what the current or last run did, event by event for codex and opencode).
+Everything is also on disk: `<relayDir>/runs/<role>/<slot>.full.md` (task + full answer), `.packet.json` (with `backend`, `usage` and `write_check`) and `live.log` (what the current or last run did, event by event for codex, opencode and agy).
 
 ## Setting up roles
 
 A role is defined by:
 - **brief**: what the role is for and what it must never do. One or two sentences.
 - **owns**: the paths it may write (folders end with `/`). In claude workers it is enforced for Edit, Write and NotebookEdit when the user keeps `enforceOwns` on. For every backend, relay also compares git before and after each run (the write check): a write outside `owns` turns `done` into `partial`, lands under *Risks* and marks the head line `⚠ wrote outside owns (n)`. The check reports, it does not undo.
-- **backend**: `claude` for most work; `codex` runs in its OS sandbox (`workspace-write`, no network, so no push); `opencode` for Ollama or OpenRouter models. Prefer `isolation: "worktree"` for codex and opencode roles that write while other roles write too.
+- **backend**: `claude` for most work; `codex` runs in its OS sandbox (`workspace-write`, no network, so no push); `opencode` for Ollama or OpenRouter models; `agy` for Gemini models (sandboxed: its commands get no network, so no push; only allowed shell commands run, see below). Prefer `isolation: "worktree"` for codex, opencode and agy roles that write while other roles write too.
 - **model / effort**: cheap and low for mechanical roles (ingesting), stronger for design or research.
 - **allowedTools / disallowedTools**: tool rules in Claude Code syntax, e.g. `Read`, `WebFetch`, `Bash(git status:*)`.
 
@@ -137,12 +137,13 @@ Only one task per role runs at a time; a second send for a busy role waits in th
 
 | What you see | What to do |
 |---|---|
-| `failed` with "could not start …" | The CLI was not found; the user must set `claudeBin`, `codexBin` or `opencodeBin` to the full path of the executable |
-| `failed (auth)` | The CLI is not logged in; the user logs in to codex or opencode themselves |
+| `failed` with "could not start …" | The CLI was not found; the user must set `claudeBin`, `codexBin`, `opencodeBin` or `agyBin` to the full path of the executable |
+| `failed (auth)` | The CLI is not logged in; the user logs in to codex, opencode or agy themselves |
 | `failed (model)` | Unknown model, or an opencode model without `provider/` |
 | "session is gone" | The backend lost the session; the next send starts fresh, so repeat the context the role needs |
 | `stopped after N min` | The task was too big for the timeout; split it and resend |
-| `stopped at N tokens` | The user's `maxTokensPerRun` hit (codex, opencode); split the task |
+| `stopped at N tokens` | The user's `maxTokensPerRun` hit (codex, opencode, agy); split the task |
+| `agy denied N action(s) …: command` | agy refused shell commands it could not ask about. Allow the exact command for the role (`allowedTools: ["Bash(npm test)"]`) or all commands (`Bash(*)`, still without network); prefix rules like `Bash(npm:*)` did not work in agy 1.5.20 |
 | `werkbank job … ended red / needs-approval / timed-out / limit` (status `partial`) | The job ran on the server but did not finish clean; its commits are on the named branch. Read the reason under *Risks*; `limit` and `error (budget)` mean no more werkbank jobs today |
 | `error (network)`, `error (auth)`, `error (repo)` on werkbank, no werkbank job named | Leitstand not reachable over Tailscale, relay token missing or wrong, or the repo is not in the Werkbank's list; the user fixes it, nothing ran |
 | `werkbank job … ended failed` with `error (repo)` or another kind | The job existed and may have left commits or changed files on its branch; read *Risks*, *Artifacts* and *Needs from main* before resending |

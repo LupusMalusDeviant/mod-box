@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Relay 0.6.0** (contract `docs/contracts/0001-relay-backends.md`, section 16): a fifth backend, `agy` (Google Antigravity CLI, checked with 1.5.20), e.g. with `model: "gemini-4-neon-high"`. The task goes to agy on stdin as one stream-json line (never on the command line), with relay's protocol in front of it; the session is agy's `conversation_id` (`--conversation`), tokens come from its `usage` (cache hits counted in). `permissionMode` becomes `--mode`; agy runs with `--sandbox` (option `agySandbox`, no network for its commands, so no push); `Bash(...)` rules in `allowedTools` become agy allow rules, everything agy cannot apply is listed as ignored. Commands agy refused in headless mode are named in the packet. New options `agyBin` and `agySandbox`; `maxTokensPerRun` also stops agy runs.
+
 ## 0.8.0
 
 - **Relay 0.4.0** (contract `docs/contracts/0001-relay-backends.md`): each role picks its backend, `claude`, `codex` (in its OS sandbox) or `opencode` (Ollama, OpenRouter). After every run a git write check reports writes outside `owns` for every backend; a role may work in its own worktree (`isolation: "worktree"`, branch `relay/<role>`, never merged by relay). Packets name backend and usage (tokens, cost), roles keep totals, `maxTokensPerRun` stops codex and opencode runs. The queue lives in `.relay/queue.json`, survives a reload, and one session per project works it. A missing packet can be built by an ollama model (`fallbackBackend`). `live.log` per role shows what a run does.

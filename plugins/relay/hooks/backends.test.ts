@@ -35,6 +35,7 @@ import {
 import * as protocol from './protocol.ts'
 import { parsePacket } from './protocol.ts'
 import { isFresh, loadQueue, mayOwn, parseQueue, serializeQueue } from './queue.ts'
+import { agyAllowRules, agyErrorKind, agyInput, CHECKED_VERSIONS, liveLine } from './backends.ts'
 
 const spec = (over: Partial<LaunchSpec> = {}): LaunchSpec => ({
   role: 'r',
@@ -868,5 +869,187 @@ describe('codex and opencode, Nachtrag 2i (ninth Codex review)', () => {
       expect(BACKENDS[c.id].parse({ ...base, signal: 'SIGTERM' }).error).toEqual({ kind: c.kind, message: `${c.text} · ended by signal SIGTERM` })
       expect(BACKENDS[c.id].parse({ ...base, streamError: 'EPIPE' }).error).toEqual({ kind: c.kind, message: `${c.text} · reading the output failed: EPIPE` })
     }
+  })
+})
+
+// contract 0001, Nachtrag 3: the agy backend (Google Antigravity CLI 1.5.20)
+describe('agy', () => {
+  const agySpec = (over: Partial<LaunchSpec> = {}) => spec({ bin: ['agy'], ...over })
+  const CONV = '5004210c-ecea-42c1-9436-9130f8211ad2'
+  const usage = (input: number, output: number, thinking: number, cache: number) => ({
+    input_tokens: input,
+    output_tokens: output,
+    thinking_tokens: thinking,
+    cache_read_tokens: cache,
+    total_tokens: input + output,
+  })
+  const step = (s: Record<string, unknown>) => ({ event: 'step_update', step_update: { conversation_id: CONV, ...s } })
+  const init = { event: 'init', conversation_id: CONV, init: { model: 'gemini-4-neon-high', cwd: 'C:\\w', tools: ['run_command'], permission_mode: 'request-review' } }
+  const fail = (error: string, conversation_id = CONV) =>
+    jsonl({ event: 'result', result: { conversation_id, status: 'ERROR', response: '', error, num_turns: 0, usage: usage(0, 0, 0, 0), finished_reason: 'error' } })
+
+  test('argv: flags in a fixed order, -p "" last, no effort, the task only on stdin (N226, N228)', () => {
+    const inv = BACKENDS.agy.build(agySpec({ model: 'gemini-4-neon-high', effort: 'high', task: '/help --model x' }))
+    expect(inv.argv).toEqual([
+      'agy', '--input-format', 'stream-json', '--output-format', 'stream-json', '--disable-slash-commands',
+      '--mode', 'accept-edits', '--sandbox', '--model', 'gemini-4-neon-high', '-p', '',
+    ])
+    expect(inv.argv.join(' ')).not.toContain('/help')
+    expect(inv.input!.endsWith('\n')).toBe(true)
+    expect(inv.input!.trim().split('\n')).toHaveLength(1)
+    expect(JSON.parse(inv.input!)).toEqual({ event: 'user', message: { role: 'user', content: 'PROTO\n\n---\n\n/help --model x' } })
+    expect(agyInput('P', 'line1\nline2')).toBe(`${JSON.stringify({ event: 'user', message: { role: 'user', content: 'P\n\n---\n\nline1\nline2' } })}\n`)
+    expect(inv.presetSessionId).toBe(undefined)
+  })
+
+  test('resume with --conversation; an id that could read as an option starts fresh (N230)', () => {
+    const a = BACKENDS.agy.build(agySpec({ isNew: false, sessionId: CONV })).argv
+    expect(a.slice(-4)).toEqual(['--conversation', CONV, '-p', ''])
+    const b = BACKENDS.agy.build(agySpec({ isNew: false, sessionId: '--dangerously-skip-permissions' })).argv
+    expect(b).not.toContain('--conversation')
+    expect(b.join(' ')).not.toContain('dangerously')
+    expect(BACKENDS.agy.build(agySpec({ isNew: true, sessionId: CONV })).argv).not.toContain('--conversation')
+  })
+
+  test('permission modes and the sandbox (N227, N229)', () => {
+    const argv = (permissionMode: string, agySandbox?: boolean) =>
+      BACKENDS.agy.build(agySpec({ settings: { ...spec().settings, permissionMode, ...(agySandbox === undefined ? {} : { agySandbox }) } })).argv
+    const mode = (m: string) => {
+      const a = argv(m)
+      const i = a.indexOf('--mode')
+      return i >= 0 ? a[i + 1] : undefined
+    }
+    expect(mode('acceptEdits')).toBe('accept-edits')
+    expect(mode('plan')).toBe('plan')
+    expect(mode('default')).toBe(undefined)
+    expect(mode('bypassPermissions')).toBe('accept-edits')
+    for (const m of ['acceptEdits', 'plan', 'default', 'bypassPermissions']) expect(argv(m).join(' ')).not.toContain('dangerously')
+    expect(argv('acceptEdits')).toContain('--sandbox')
+    expect(argv('acceptEdits', true)).toContain('--sandbox')
+    expect(argv('acceptEdits', false)).not.toContain('--sandbox')
+  })
+
+  test('Bash rules become allow rules, the rest is listed as ignored (N229)', () => {
+    expect(agyAllowRules(['Bash(npm test)', 'Bash(git status:*)', 'Bash', 'Bash(*)', 'Read', 'Bash(a) b)', 'Bash(:*)'])).toEqual({
+      allow: ['command(npm test)', 'command(git status)', 'command(*)'],
+      ignored: ['Read', 'Bash(a) b)', 'Bash(:*)'],
+    })
+    const a = BACKENDS.agy.build(agySpec({ allowedTools: ['Bash(npm test)', 'Read'] })).argv
+    expect(JSON.parse(a[a.indexOf('--settings') + 1]!)).toEqual({ permissions: { allow: ['command(npm test)'] } })
+    expect(BACKENDS.agy.build(agySpec({ allowedTools: ['Read'] })).argv).not.toContain('--settings')
+    expect(ignoredRules('agy', { effort: 'high', allowedTools: ['Read', 'Bash(npm test)'], disallowedTools: ['Bash(git push:*)'] })).toEqual([
+      'allowedTools except Bash(...)',
+      'disallowedTools',
+      'effort',
+    ])
+    expect(ignoredRules('agy', { effort: '', allowedTools: ['Bash(npm test)'], disallowedTools: [] })).toEqual([])
+  })
+
+  test('reading: answer, conversation id, tokens with the cache counted in (N231)', () => {
+    const stdout = jsonl(
+      init,
+      step({ step_index: 0, state: 'DONE', step_type: 'user_input' }),
+      step({ step_index: 1, state: 'DONE', step_type: 'agent_response', usage: usage(13923, 1806, 1583, 0) }),
+      step({ step_index: 3, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'po' }),
+      step({ step_index: 3, state: 'DONE', step_type: 'agent_response', text_delta: 'ng\n', usage: usage(2824, 158, 65, 12988) }),
+      { event: 'result', result: { conversation_id: CONV, status: 'SUCCESS', response: 'pong\n', num_turns: 1, usage: usage(16747, 1964, 1648, 12988) } },
+    )
+    expect(BACKENDS.agy.parse(done(stdout))).toEqual({
+      answer: 'pong\n',
+      sessionId: CONV,
+      usage: { inputTokens: 29735, cachedInputTokens: 12988, outputTokens: 1964, reasoningTokens: 1648, turns: 1, model: 'gemini-4-neon-high' },
+      error: undefined,
+    })
+    expect(BACKENDS.agy.capabilities).toEqual({ budgetUsd: false, presetSessionId: false, inProcessOwnsGuard: false, sandbox: true, usage: 'tokens', streamsEvents: true })
+  })
+
+  test('a resumed run counts its own steps, not the sum agy reports for the conversation (N239)', () => {
+    // as agy 1.5.20 printed it for the third run of a conversation
+    const stdout = jsonl(
+      init,
+      step({ step_index: 8, state: 'DONE', step_type: 'user_input' }),
+      step({ step_index: 9, state: 'DONE', step_type: 'agent_response', text_delta: 'ok\n', usage: usage(2892, 25, 23, 14003) }),
+      { event: 'result', result: { conversation_id: CONV, status: 'SUCCESS', response: 'ok\n', num_turns: 3, usage: usage(22439, 1371, 852, 40548) } },
+    )
+    expect(BACKENDS.agy.parse(done(stdout)).usage).toEqual({
+      inputTokens: 16895,
+      cachedInputTokens: 14003,
+      outputTokens: 25,
+      reasoningTokens: 23,
+      turns: 1,
+      model: 'gemini-4-neon-high',
+    })
+  })
+
+  test('reading without a result: the text of the steps and their tokens; a crash is a cli error', () => {
+    const stdout = jsonl(
+      init,
+      step({ step_index: 1, state: 'DONE', step_type: 'agent_response', text_delta: 'first', usage: usage(100, 10, 0, 50) }),
+      step({ step_index: 3, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'sec' }),
+      step({ step_index: 3, state: 'DONE', step_type: 'agent_response', text_delta: 'ond', usage: usage(200, 20, 5, 0) }),
+      '{broken',
+    )
+    const o = BACKENDS.agy.parse(done(stdout, 2, 'panic: boom'))
+    expect(o.answer).toBe('first\n\nsecond')
+    expect(o.usage).toEqual({ inputTokens: 350, cachedInputTokens: 50, outputTokens: 30, reasoningTokens: 5, model: 'gemini-4-neon-high' })
+    expect(o.error).toEqual({ kind: 'cli', message: 'panic: boom' })
+  })
+
+  test('errors by kind; a refused tool alone is no run error (N232)', () => {
+    const kind = (stdout: string, code = 1) => BACKENDS.agy.parse(done(stdout, code)).error
+    expect(kind(fail(`conversation "${CONV}" not found`))).toEqual({ kind: 'session-not-found', message: `conversation "${CONV}" not found` })
+    expect(kind(fail('invalid model selection (--model "x" --effort ""): model x is not recognized as a known model or custom model in settings', ''))?.kind).toBe('model')
+    expect(kind(fail('not signed in: run `agy`, sign in', ''))?.kind).toBe('auth')
+    expect(kind(fail('the model service returned 503'))?.kind).toBe('unknown')
+    expect(kind(fail(''))).toEqual({ kind: 'unknown', message: 'agy reported an error' })
+    expect(BACKENDS.agy.parse(done(fail('not signed in'), 0)).sessionId).toBe(CONV)
+    // an error result with an empty id keeps no session
+    expect(BACKENDS.agy.parse(done(fail('x', ''))).sessionId).toBe(undefined)
+    expect(kind(jsonl(init, { event: 'result', result: { status: 'CANCELLED', response: '' } }), 0)).toEqual({ kind: 'unknown', message: 'agy ended with status CANCELLED' })
+    const refused = jsonl(
+      init,
+      step({ step_index: 2, state: 'ERROR', step_type: 'tool', tool_name: 'run_command', tool_info: { error: { message: 'permission check failed' } } }),
+      { event: 'result', result: { status: 'SUCCESS', response: 'ok', num_turns: 1, usage: usage(1, 1, 0, 0) } },
+    )
+    expect(kind(refused, 0)).toBe(undefined)
+    // a nonzero exit is an error even with an answer (N26)
+    expect(kind(refused, 1)).toEqual({ kind: 'cli', message: 'exit code 1' })
+    expect(agyErrorKind('conversation "x" not found')).toBe('session-not-found')
+    expect(agyErrorKind('401 Unauthorized')).toBe('auth')
+  })
+
+  test('denied actions are kept, at most 10, cut and redacted (N233)', () => {
+    const many = Array.from({ length: 12 }, (_, i) => ({ action: i === 0 ? 'command' : `a${i}`, display_name: 'Bash' }))
+    many[1] = { action: `token=${'example-token-value-0002'}`, display_name: 'x' }
+    many[2] = { action: 'x'.repeat(80), display_name: 'x' }
+    const o = BACKENDS.agy.parse(done(jsonl(init, { event: 'result', result: { status: 'SUCCESS', response: 'r', num_turns: 1, usage: usage(1, 1, 0, 0), denied_actions: many } })))
+    expect(o.deniedActions).toHaveLength(10)
+    expect(o.deniedActions![0]).toBe('command')
+    expect(o.deniedActions!.join(' ')).not.toContain('example-token-value-0002')
+    expect(o.deniedActions![2]).toBe(`${'x'.repeat(60)}…`)
+    expect(BACKENDS.agy.parse(done(jsonl(init, { event: 'result', result: { status: 'SUCCESS', response: 'r' } }))).deniedActions).toBe(undefined)
+  })
+
+  test('live tokens from finished steps; live.log lines per tool, error and step (N235, N236)', () => {
+    const on = BACKENDS.agy.onLine!
+    let acc = on(JSON.stringify(step({ state: 'DONE', step_type: 'agent_response', usage: usage(100, 10, 2, 50) })), {})
+    acc = on(JSON.stringify(step({ state: 'ACTIVE', step_type: 'agent_response', text_delta: 'x', usage: usage(999, 999, 0, 0) })), acc)
+    acc = on(JSON.stringify({ event: 'result', result: { usage: usage(5000, 5000, 0, 0) } }), acc)
+    expect(acc).toMatchObject({ inputTokens: 150, cachedInputTokens: 50, outputTokens: 10 })
+    const line = (e: unknown) => liveLine('agy', JSON.stringify(e))
+    expect(line(step({ state: 'ACTIVE', step_type: 'tool', tool_name: 'run_command', tool_info: { parameters: { CommandLine: 'npm test' } } }))).toBe('→ run_command: npm test')
+    expect(line(step({ state: 'ACTIVE', step_type: 'tool', tool_name: 'write_file', tool_info: { parameters: { Path: 'C:\\w\\a.md' } } }))).toBe('→ write_file: C:\\w\\a.md')
+    expect(line(step({ state: 'ERROR', step_type: 'tool', tool_name: 'run_command', tool_info: { error: { message: 'user denied permission' } } }))).toBe('✗ run_command: user denied permission')
+    expect(line(step({ state: 'DONE', step_type: 'agent_response', usage: usage(2824, 158, 65, 12988) }))).toBe('step done: 15.8k in / 158 out')
+    expect(line(step({ state: 'ACTIVE', step_type: 'agent_response', text_delta: 'noise' }))).toBe(undefined)
+    expect(line({ event: 'result', result: { status: 'SUCCESS' } })).toBe('result: SUCCESS')
+    expect(line(step({ state: 'ACTIVE', step_type: 'tool', tool_name: 'run_command', tool_info: { parameters: { CommandLine: 'curl -H "Authorization: Bearer example-bearer-value-0001"' } } }))).not.toContain('example-bearer-value-0001')
+  })
+
+  test('checked version 1.5.20 (N225, N238)', () => {
+    expect(CHECKED_VERSIONS.agy).toBe('1.5.20')
+    expect(versionOf('1.5.20\n')).toBe('1.5.20')
+    expect(majorOf('1.5.20')).toBe('1')
+    expect(BACKENDS.agy.versionArgv(['agy'])).toEqual(['agy', '--version'])
   })
 })
