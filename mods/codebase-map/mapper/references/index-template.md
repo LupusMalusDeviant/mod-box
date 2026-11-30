@@ -32,7 +32,9 @@ Vorlage für `docs/blueprints/INDEX.md`, die Einstiegsseite des Blueprints.
 
 Jede Quelldatei gehört zu genau einem Feature; der spezifischste Glob gewinnt. Rolle: `fach`, `Vertrag` (reine Interfaces und Modelle) oder `Querschnitt` (Settings, Audit, Logging).
 
-{{Hier die Ausgabe von `scripts/edges.mjs` einsetzen: Abschnitt "## Kanten (geprüft)" mit Tabelle, Mermaid-Graph und Legende. Nicht von Hand schreiben oder ändern.}}
+{{Hier die Ausgabe von `scripts/edges.mjs` einsetzen: Abschnitt "## Kanten (geprüft)" mit Tabelle, Mermaid-Graph und Legende. Nicht von Hand schreiben oder ändern. Derselbe Lauf mit `--html` schreibt `edges.json` und `map.html` neben diese Datei.}}
+
+Die Kanten als Daten stehen in [edges.json](./edges.json), die Karte zum Anklicken in [map.html](./map.html).
 
 ## Externe Kern-Dependencies
 

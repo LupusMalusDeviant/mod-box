@@ -163,7 +163,7 @@ These stay plugins of their own (see [Any plugin](#any-plugin-integrated-managed
 | `/handoff` | Handoff Note | writes the handoff note |
 | `/show-last-compact` | Visible Compact | before/after of the last `/compact` |
 | `/catch-me-up` | Catch Me Up | live summary pane |
-| `/codebase-map [create\|update [feature]\|check\|publish [feature]]` | Codebase Map | opens the feature map; with an argument, prepares the blueprint prompt (for one feature, if named) |
+| `/codebase-map [create\|update [feature]\|check\|publish [feature]\|share]` | Codebase Map | opens the feature map; with an argument, prepares the blueprint prompt (for one feature, if named); `share` prepares the map as an artifact |
 
 <p align="center"><img src="docs/images/pets.png" alt="The desktop pet's figures in every state: hello, working, done, asking, error; the cat, dog and bunny in their coats" width="760"><br><img src="docs/images/pet-question.png" alt="The cat asks Claude's question with three buttons in its bubble" width="340"></p>
 

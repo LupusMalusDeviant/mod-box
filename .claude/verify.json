@@ -1,0 +1,14 @@
+{
+  "//": "Prüfbefehl wie in .github/workflows/ci.yml (vier node --test-Läufe, Plugin-Validierung und Plugin-Tests), Stand 30. November 2026.",
+  "command": "node --test tools/box.test.mjs tools/lifecycle.test.mjs tools/native.test.mjs mods/codebase-map/mapper/scripts/edges.test.mjs; claude plugin validate .; claude plugin test .; claude plugin test plugins/relay",
+  "evidence": [
+    "node --test",
+    "claude plugin test"
+  ],
+  "ignore": [
+    "*.md",
+    "docs/*",
+    ".claude/*",
+    ".relay/*"
+  ]
+}

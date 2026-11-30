@@ -1,4 +1,5 @@
 import type { MapData } from '../types'
+import { isDrawn } from './blueprint'
 
 export type NodeState = 'active' | 'touched' | 'selected' | 'idle'
 
@@ -33,7 +34,28 @@ export const layers = (map: MapData): string[][] => {
     const d = visit(f.slug, new Set())
     rows[d] = [...(rows[d] ?? []), f.slug]
   }
-  return orderRows(map, rows.filter(row => row !== undefined))
+  return orderRows(map, rows.filter(row => row !== undefined)).flatMap(wrap)
+}
+
+// Höchstens so viele Features nebeneinander; eine breitere Ebene wird auf gleich volle Zeilen verteilt.
+export const MAX_COLS = 6
+
+const wrap = (row: string[]): string[][] => {
+  if (row.length <= MAX_COLS) return [row]
+  const size = Math.ceil(row.length / Math.ceil(row.length / MAX_COLS))
+  const lines: string[][] = []
+  for (let i = 0; i < row.length; i += size) lines.push(row.slice(i, i + size))
+  return lines
+}
+
+// Gestrichelt: belegte Kante nur zur Laufzeit oder über HTTP. Gepunktet: unbelegt, neben belegten aus edges.json.
+const dashOf = (map: MapData, from: string, to: string) => {
+  // Die gezeichnete Kante: neben einer reinen Querschnitt-Kante kann ein unbelegter Link desselben Paars stehen.
+  const edge = (map.edges ?? []).find(one => one.from === from && one.to === to && isDrawn(one))
+  if (edge === undefined || map.source !== 'json') return ''
+  if (!edge.isVerified) return ' stroke-dasharray="2 4"'
+  const drawn = edge.kinds.filter(kind => kind !== 'cross')
+  return drawn.length > 0 && drawn.every(kind => kind === 'runtime' || kind === 'http') ? ' stroke-dasharray="6 4"' : ''
 }
 
 // Je Ebene nach dem mittleren Platz der Nachbarn darüber sortieren: weniger Kreuzungen.
@@ -108,7 +130,7 @@ export const renderSvg = (map: MapData, stateOf: (slug: string) => NodeState, le
     const x2 = b.x + (ports.get(`${to}|${isUp ? 'bottom' : 'top'}|${from}`) ?? W / 2)
     const y1 = isUp ? a.y : a.y + H
     const y2 = isUp ? b.y + H : b.y
-    return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#9ca3af" stroke-width="1.2" marker-end="url(#arrow)"/>`
+    return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#9ca3af" stroke-width="1.2"${dashOf(map, from, to)} marker-end="url(#arrow)"/>`
   })
   const nodes = [...at.entries()].map(([slug, { x, y }]) => {
     const f = bySlug.get(slug)

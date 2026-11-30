@@ -61,3 +61,7 @@ jobs:
 
       - name: Native plugin management (isolated Claude Code profile)
         run: node --test tools/native.test.mjs
+
+      # The Codebase Map's edge script comes with its own tests; they run against the box's copy.
+      - name: Codebase Map script tests (edges.mjs on a throwaway repo)
+        run: node --test mods/codebase-map/mapper/scripts/edges.test.mjs

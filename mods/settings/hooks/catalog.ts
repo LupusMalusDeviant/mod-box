@@ -2126,10 +2126,10 @@ export const CATALOG: CatalogMod[] = [
     "source": "https://github.com/LupusMalusDeviant/codebase-map",
     "commands": [
       {
-        "name": "/codebase-map [create|update|check|publish]",
+        "name": "/codebase-map [create|update [feature]|check|publish [feature]|share]",
         "text": {
-          "en": "open the map; with an argument, prepare the blueprint prompt",
-          "de": "Karte öffnen; mit Argument den Blueprint-Prompt vorbereiten"
+          "en": "open the map; with an argument, prepare the blueprint prompt (for one feature, if named); share prepares the map as an artifact",
+          "de": "Karte öffnen; mit Argument den Blueprint-Prompt vorbereiten (für ein Feature, wenn genannt); share bereitet die Karte als Artefakt vor"
         }
       }
     ],

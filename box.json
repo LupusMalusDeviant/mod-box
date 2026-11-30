@@ -1550,9 +1550,9 @@
       },
       "commands": [
         {
-          "name": "/codebase-map [create|update|check|publish]",
-          "en": "open the map; with an argument, prepare the blueprint prompt",
-          "de": "Karte öffnen; mit Argument den Blueprint-Prompt vorbereiten"
+          "name": "/codebase-map [create|update [feature]|check|publish [feature]|share]",
+          "en": "open the map; with an argument, prepare the blueprint prompt (for one feature, if named); share prepares the map as an artifact",
+          "de": "Karte öffnen; mit Argument den Blueprint-Prompt vorbereiten (für ein Feature, wenn genannt); share bereitet die Karte als Artefakt vor"
         }
       ],
       "description": "Feature map of the codebase from docs/blueprints: dependency graph with live highlighting of the features Claude edits, a freshness band, a CLAUDE.md pointer for agents and mapper instructions (machine-checked edges, optional Confluence mirror) that load only when you ask for blueprint work. In the prompt, @ and a feature name attaches its blueprint, and a mentioned file says which feature it belongs to.",
@@ -1585,7 +1585,7 @@
       "source": {
         "url": "https://github.com/LupusMalusDeviant/codebase-map",
         "license": "MIT",
-        "version": "0.4.1"
+        "version": "0.5.0"
       },
       "title_de": "Codebase-Karte",
       "costs": "Only when you ask for blueprint work: creating a blueprint reads the whole repo once (hundreds of thousands of tokens on a large repo), an update reads only the changed features. While a blueprint exists, the CLAUDE.md pointer adds about 500 tokens per session (switch off with the CLAUDE.md option).",

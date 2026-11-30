@@ -1,8 +1,10 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 
 import { featureSuggestions, mentionHint } from '../mods/codebase-map/hooks/mention'
+import type { MapData } from '../mods/codebase-map/types'
 
-const boot = async ($: any, on: any, seen: any[] = [], files: Record<string, string> = {}) => {
+// locked: there, but reading is refused. blind: even the question whether it is there fails.
+const boot = async ($: any, on: any, seen: any[] = [], files: Record<string, string> = {}, locked: string[] = [], blind: string[] = []) => {
   mock.clock(on); mock.store(on)
   on('session.id', () => ({ value: 's' }))
   on('session.usage', () => ({ value: undefined }))
@@ -21,8 +23,8 @@ const boot = async ($: any, on: any, seen: any[] = [], files: Record<string, str
   on('session.root', () => ({ value: '/w' }))
   // Windows makes /w X:\w: compare paths without drive and backslashes
   const norm = (p: unknown) => String(p).split(String.fromCharCode(92)).join('/').replace(/^[A-Za-z]:/, '')
-  on('fs.exists', (_$: any, e: any) => ({ value: norm(e.path) in files }))
-  on('fs.read', (_$: any, e: any) => (norm(e.path) in files ? { value: files[norm(e.path)] } : { deny: 'none' }))
+  on('fs.exists', (_$: any, e: any) => (blind.includes(norm(e.path)) ? { deny: 'none' } : { value: norm(e.path) in files }))
+  on('fs.read', (_$: any, e: any) => (norm(e.path) in files && !locked.includes(norm(e.path)) ? { value: files[norm(e.path)] } : { deny: 'none' }))
   on('fs.list', (_$: any, e: any) => {
     const dir = norm(e.path).replace(/\/$/, '') + '/'
     return { value: Object.keys(files).filter(p => p.startsWith(dir)).map(p => ({ name: p.slice(dir.length), kind: 'file' })) }
@@ -36,7 +38,7 @@ describe('Codebase Map', () => {
   test('/codebase-map answers with its usage for an unknown argument', { options: { codebaseMap: true } }, async ($: any, on: any) => {
     await boot($, on)
     const r = await $.command.run({ command: 'codebase-map', args: 'nonsense' })
-    expect(r.text).toMatch(/codebase-map \[create\|update \[feature\]\|check\|publish \[feature\]\]/)
+    expect(r.text).toMatch(/codebase-map \[create\|update \[feature\]\|check\|publish \[feature\]\|share\]/)
   })
 
   // The other mods with a prompt.submit hook read e.origin, which the test kit does not set; switch them off here.
@@ -88,14 +90,99 @@ describe('Codebase Map', () => {
   })
 })
 
+// Since 0.5.0: edges.json beside the INDEX is the source of the edges, map.html the page to share.
+describe('Codebase Map: edges.json and map.html through the file system', () => {
+  const options = { options: { codebaseMap: true, cacheMeter: false, filetree: false } }
+  const INDEX = '/w/docs/blueprints/INDEX.md'
+  const EDGES = '/w/docs/blueprints/edges.json'
+  const blueprint = (): Record<string, string> => ({
+    [INDEX]: '| Feature | What | File |\n|---|---|---|\n| Alpha | first | [alpha.md](./alpha.md) |\n| Beta | second | [beta.md](./beta.md) |\n',
+    '/w/docs/blueprints/alpha.md': '# Alpha\n',
+    '/w/docs/blueprints/beta.md': '# Beta\n',
+  })
+  const edgesJson = JSON.stringify({
+    schema: 1,
+    generator: 'edges.mjs 0.5.0',
+    commit: null,
+    isDirty: false,
+    lang: 'en',
+    features: [],
+    edges: [{ from: 'alpha', to: 'beta', kinds: ['build'], via: [], proof: 'package.json' }],
+    unassigned: [],
+    doubled: [],
+  })
+  // the host's state, as the mod writes it
+  const state = (on: any) => {
+    const held = new Map<string, unknown>()
+    const versions: Record<string, number> = {}
+    on('state.get', (_$: any, e: any) => ({ value: { value: held.get(e.key), version: versions[e.key] ?? 0 } }))
+    on('state.set', (_$: any, e: any) => {
+      held.set(e.key, e.value)
+      versions[e.key] = (versions[e.key] ?? 0) + 1
+      return { value: { isSet: true, version: versions[e.key] } }
+    })
+    on('tool.call', () => ({ result: 'ok', text: 'ok' }))
+    on('turn.complete', () => ({ text: '' }))
+    on('tool.register', () => ({ value: {} }))
+    return () => held.get('cm2_map') as any
+  }
+
+  test('edges.json is read: the map names it as its source and carries kind and proof', options, async ($: any, on: any) => {
+    const map = state(on)
+    await boot($, on, [], { ...blueprint(), [EDGES]: edgesJson })
+    expect(map().source).toBe('json')
+    expect(map().note).toBe(null)
+    expect(map().features.map((f: any) => f.slug)).toEqual(['alpha', 'beta'])
+    expect(map().features[0].deps).toEqual(['beta'])
+    expect(map().edges).toEqual([{ from: 'alpha', to: 'beta', kinds: ['build'], via: [], proof: 'package.json', isVerified: true }])
+  })
+
+  test('without edges.json there is nothing to name', options, async ($: any, on: any) => {
+    const map = state(on)
+    await boot($, on, [], blueprint())
+    expect(map().source).toBe('mermaid')
+    expect(map().note).toBe(null)
+  })
+
+  test('an edges.json that is there but cannot be read is named as unreadable', options, async ($: any, on: any) => {
+    const map = state(on)
+    await boot($, on, [], { ...blueprint(), [EDGES]: edgesJson }, [EDGES])
+    expect(map().source).toBe('mermaid')
+    expect(map().note).toBe('unreadable')
+  })
+
+  test('when even the question "is it there" fails, the file counts as unreadable, also if a read would work', options, async ($: any, on: any) => {
+    const map = state(on)
+    await boot($, on, [], { ...blueprint(), [EDGES]: edgesJson }, [], [EDGES])
+    expect(map().source).toBe('mermaid')
+    expect(map().note).toBe('unreadable')
+  })
+
+  test('map.html is noticed once it appears', options, async ($: any, on: any) => {
+    const map = state(on)
+    const files = blueprint()
+    await boot($, on, [], files)
+    expect(map().hasPage).toBe(false)
+    files['/w/docs/blueprints/map.html'] = '<!doctype html>'
+    await $.tool.call({ tool: 'Bash', command: 'ls' })
+    await $.turn.complete({ turnId: 't1', answer: 'ok', durationMs: 1, isAborted: false, reason: 'answer' })
+    expect(map().hasPage).toBe(true)
+  })
+})
+
 describe('Codebase Map: features in the prompt', () => {
+  // The whole shape of the map, as buildMap gives it since 0.5.0: checked against the type, not only by use.
   const MAP = {
     confluence: { isOptedIn: false, pageId: null },
     features: [
-      { slug: 'auth', name: 'Auth', summary: 'login and sessions', files: ['src/auth/login.ts'], deps: ['storage'], globs: [] },
-      { slug: 'storage', name: 'Storage', summary: 'files on disk', files: ['src/store/'], deps: [], globs: [] },
+      { slug: 'auth', name: 'Auth', summary: 'login and sessions', files: ['src/auth/login.ts'], deps: ['storage'], globs: [], role: 'domain' },
+      { slug: 'storage', name: 'Storage', summary: 'files on disk', files: ['src/store/'], deps: [], globs: [], role: 'domain' },
     ],
-  }
+    edges: [{ from: 'auth', to: 'storage', kinds: [], via: [], proof: null, isVerified: false }],
+    source: 'mermaid',
+    note: null,
+    hasPage: false,
+  } satisfies MapData
 
   test('@ and part of a name offers the blueprint; a path is left to the engine', () => {
     const rows = featureSuggestions(MAP, '@au', 'en')
