@@ -179,3 +179,92 @@ describe('agy backend', () => {
     expect(status).toContain('agy 0.0.0 differs from the checked version 1.5.20')
   })
 })
+
+// contract 0001, Nachtrag 3b (N240, N243, N248)
+describe('agy backend, Nachtrag 3b', () => {
+  const BODY = 'MIIEexampleNotARealKeyBody0001'
+  const SECRET_VALUES = ['example-bearer-value-0001', 'example-token-value-0002', 'example-password-0003']
+
+  test('N240: a key in a denied action reaches neither the report nor the files', { options: AGY }, async ($: any, on: any) => {
+    const w = fakeWorld(on)
+    w.play('denied-key')
+    if (!(await w.start($))) return
+    await w.send($, { role: 'scout', task: 't' })
+    await w.until(() => w.submitted.length === 1)
+    expect(w.submitted[0]).toContain('agy denied 2 action(s)')
+    for (const [name, text] of [['report', w.submitted[0]!], ...[...w.files].filter(([p]) => p.startsWith('.relay/runs/'))]) {
+      expect(`${name}: ${text}`).not.toContain(BODY)
+    }
+  })
+
+  test('N243: a model that reads as an option is refused before the start', { options: AGY }, async ($: any, on: any) => {
+    const w = fakeWorld(on)
+    if (!(await w.start($))) return
+    await w.send($, { role: 'scout', task: 't', model: '--dangerously-skip-permissions' })
+    await w.until(() => w.submitted.length === 1)
+    expect(w.spawns).toHaveLength(0)
+    expect(w.submitted[0]).toContain('Worker was not started')
+    expect(w.submitted[0]).toContain('Status: failed')
+  })
+
+  test('N248: without a packet the fallback compressor builds one', { options: AGY }, async ($: any, on: any) => {
+    const w = fakeWorld(on)
+    w.play('no-packet')
+    if (!(await w.start($))) return
+    await w.send($, { role: 'scout', task: 't' })
+    await w.until(() => w.submitted.length === 1)
+    expect(w.submitted[0]).toContain('Built by haiku.')
+  })
+
+  test('N248: an error result, a crash and an answer with exit 1', { options: AGY }, async ($: any, on: any) => {
+    const w = fakeWorld(on)
+    w.play('error', 'crash', 'answer-exit1')
+    if (!(await w.start($))) return
+    for (const task of ['one', 'two', 'three']) {
+      await w.send($, { role: `r-${task}`, task })
+      await w.until(() => w.submitted.some(s => s.includes(`r-${task} · run 1`)))
+    }
+    const of = (role: string) => w.submitted.find(s => s.includes(`${role} · run 1`))!
+    expect(of('r-one')).toContain('error (unknown)')
+    expect(of('r-one')).toContain('Status: failed')
+    expect(of('r-two')).toContain('error (cli)')
+    expect(of('r-two')).toContain('Status: failed')
+    expect(of('r-three')).toContain('error (cli)')
+    expect(of('r-three')).toContain('Status: partial')
+  })
+
+  test('N248: credentials in an error stay out of the report, full.md and live.log', { options: AGY }, async ($: any, on: any) => {
+    const w = fakeWorld(on)
+    w.play('leak-error')
+    if (!(await w.start($))) return
+    await w.send($, { role: 'scout', task: 't' })
+    await w.until(() => w.submitted.length === 1)
+    const full = w.files.get('.relay/runs/scout/001.full.md')
+    expect(full).toBeDefined()
+    for (const text of [w.submitted[0]!, full!, w.files.get('.relay/runs/scout/live.log') ?? '']) {
+      for (const s of SECRET_VALUES) expect(text).not.toContain(s)
+    }
+  })
+
+  test('N248: a worktree role runs agy in its worktree', { options: AGY }, async ($: any, on: any) => {
+    const w = fakeWorld(on)
+    if (!(await w.start($))) return
+    await w.send($, { role: 'coder', task: 't', isolation: 'worktree', owns: ['src/'] })
+    await w.until(() => w.submitted.length === 1)
+    expect(w.spawns[0]!.cwd).toBe('/w/.relay/worktrees/coder')
+    expect(w.spawns[0]!.argv[0]).toBe('agy')
+  })
+
+  test('N248: a brief with credentials is never in argv, in full in the task on stdin', { options: AGY }, async ($: any, on: any) => {
+    const w = fakeWorld(on)
+    if (!(await w.start($))) return
+    await w.send($, { role: 'scout', task: 'Do it', brief: 'Deploys with token=example-token-value-0002 to staging.' })
+    await w.until(() => w.submitted.length === 1)
+    const call = w.spawns[0]!
+    expect(call.argv.join(' ')).not.toContain('example-token-value-0002')
+    const content = input(call.input).message.content
+    expect(content).toContain('(the full brief comes with the task)')
+    expect(content).toContain('Your role brief, in full (kept off the command line):\nDeploys with token=example-token-value-0002 to staging.')
+    expect(content.endsWith('Do it')).toBe(true)
+  })
+})

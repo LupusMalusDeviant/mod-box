@@ -1572,7 +1572,7 @@ const RELAY_FENCE = /```relay\s*\n[\s\S]*?```/g
 const fencesIn = (text: string) => [...text.matchAll(RELAY_FENCE)].length
 function withoutKeyTexts(r: RunResult): RunResult {
   const { outcome, proc } = r
-  const texts = [proc.stderr, outcome.answer, outcome.error?.message, outcome.remote?.reason]
+  const texts = [proc.stderr, outcome.answer, outcome.error?.message, outcome.remote?.reason, ...(outcome.deniedActions ?? [])]
   // the run-wide verdict counts too, not only these fields (N127)
   if (!proc.isKeySeen && !texts.some(t => t && hasKeyBegin(t))) return r
   return {
@@ -1586,6 +1586,8 @@ function withoutKeyTexts(r: RunResult): RunResult {
       // session or starts fresh; numbers stay (N141)
       sessionId: undefined,
       usage: { ...outcome.usage, model: undefined },
+      // agy's denied actions are free text too: only their count stays (N240)
+      ...(outcome.deniedActions ? { deniedActions: outcome.deniedActions.map(() => '(hidden)') } : {}),
       // every free text of the werkbank job goes too; state, commit ids and
       // numbers stay; without its file list the write check is incomplete
       // (N135)

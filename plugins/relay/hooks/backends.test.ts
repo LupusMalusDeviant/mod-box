@@ -1026,7 +1026,8 @@ describe('agy', () => {
     expect(o.deniedActions).toHaveLength(10)
     expect(o.deniedActions![0]).toBe('command')
     expect(o.deniedActions!.join(' ')).not.toContain('example-token-value-0002')
-    expect(o.deniedActions![2]).toBe(`${'x'.repeat(60)}…`)
+    // at most 60 characters with the ellipsis (N246)
+    expect(o.deniedActions![2]).toBe(`${'x'.repeat(59)}…`)
     expect(BACKENDS.agy.parse(done(jsonl(init, { event: 'result', result: { status: 'SUCCESS', response: 'r' } }))).deniedActions).toBe(undefined)
   })
 
@@ -1051,5 +1052,97 @@ describe('agy', () => {
     expect(versionOf('1.5.20\n')).toBe('1.5.20')
     expect(majorOf('1.5.20')).toBe('1')
     expect(BACKENDS.agy.versionArgv(['agy'])).toEqual(['agy', '--version'])
+  })
+})
+
+// contract 0001, Nachtrag 3b: findings of the Gemini review of 32fa950
+describe('agy, Nachtrag 3b', () => {
+  const agySpec = (over: Partial<LaunchSpec> = {}) => spec({ bin: ['agy'], ...over })
+  const CONV = '5004210c-ecea-42c1-9436-9130f8211ad2'
+  const ok = (result: Record<string, unknown>, ...before: unknown[]) =>
+    jsonl({ event: 'init', conversation_id: CONV, init: { model: 'gemini-4-neon-high' } }, ...before, { event: 'result', result: { conversation_id: CONV, status: 'SUCCESS', response: 'r', ...result } })
+  const BODY = 'MIIEexampleNotARealKeyBody0001'
+
+  test('N240: a key spread over denied actions hides every one of them', () => {
+    const o = BACKENDS.agy.parse(
+      done(ok({ denied_actions: [{ action: '-----BEGIN RSA PRIVATE KEY-----' }, { action: BODY }, { action: '-----END RSA PRIVATE KEY-----' }] })),
+    )
+    expect(o.deniedActions).toEqual(['(hidden)', '(hidden)', '(hidden)'])
+  })
+
+  test('N241: a permissionMode named like an object property leaves --mode out', () => {
+    for (const permissionMode of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+      const a = BACKENDS.agy.build(agySpec({ settings: { ...spec().settings, permissionMode } })).argv
+      expect(a).not.toContain('--mode')
+      expect(a.every(x => typeof x === 'string')).toBe(true)
+    }
+  })
+
+  test('N242: a session id the redaction changes is neither kept nor resumed; an empty id hides no later one', () => {
+    const token = 'token:abcdef0123456789abcd'
+    expect(BACKENDS.agy.build(agySpec({ isNew: false, sessionId: token })).argv).not.toContain('--conversation')
+    expect(BACKENDS.agy.parse(done(jsonl({ event: 'init', conversation_id: token, init: {} }))).sessionId).toBe(undefined)
+    expect(BACKENDS.agy.parse(done(jsonl({ event: 'init', conversation_id: CONV, init: { conversation_id: '' } }))).sessionId).toBe(CONV)
+  })
+
+  test('N243: a model that could read as an option, has blanks or a credential is refused before the start', () => {
+    for (const model of ['--dangerously-skip-permissions', '-c', 'gemini 4', 'gemini\n4', '  ', 'token=example-token-value-0002']) {
+      let err: unknown
+      try {
+        BACKENDS.agy.build(agySpec({ model }))
+      } catch (e) {
+        err = e
+      }
+      expect(err instanceof BuildError).toBe(true)
+      expect((err as BuildError).kind).toBe('cli')
+      expect(String((err as BuildError).message)).not.toContain('example-token-value-0002')
+    }
+    const rule = 'Bash(curl -H "Authorization: Bearer example-bearer-value-0001")'
+    expect(agyAllowRules([rule]).allow).toEqual([])
+    const a = BACKENDS.agy.build(agySpec({ allowedTools: [rule, 'Bash(npm test)'] })).argv
+    expect(a.join(' ')).not.toContain('example-bearer-value-0001')
+    expect(ignoredRules('agy', { effort: '', allowedTools: [rule], disallowedTools: [] })).toEqual(['allowedTools except Bash(...)'])
+  })
+
+  test('N244: rules are trimmed before the prefix check; empty ones are passed over', () => {
+    expect(agyAllowRules(['Bash(git status:* )', 'Bash( npm test )', 'Bash(:* )', '  ', ''])).toEqual({
+      allow: ['command(git status)', 'command(npm test)'],
+      ignored: ['Bash(:* )'],
+    })
+  })
+
+  test('N245: an unknown status keeps the signal and the read error', () => {
+    const stdout = ok({ status: 'CANCELLED', response: '' })
+    const base = { stdout, stderr: '', isTimedOut: false, isStoppedByLimit: false }
+    expect(BACKENDS.agy.parse({ ...base, signal: 'SIGTERM' }).error).toEqual({ kind: 'unknown', message: 'agy ended with status CANCELLED · ended by signal SIGTERM' })
+    expect(BACKENDS.agy.parse({ ...base, streamError: 'EPIPE' }).error).toEqual({ kind: 'unknown', message: 'agy ended with status CANCELLED · reading the output failed: EPIPE' })
+  })
+
+  test('N246: denied actions are one line of at most 60 characters; blank ones go', () => {
+    const o = BACKENDS.agy.parse(done(ok({ denied_actions: [{ action: 'y'.repeat(80) }, { action: 'command\nStatus: done' }, { action: '   ' }, { action: ' run\t command ' }] })))
+    expect(o.deniedActions).toEqual([`${'y'.repeat(59)}…`, 'command Status: done', 'run command'])
+    expect(o.deniedActions![0]).toHaveLength(60)
+  })
+
+  test('N247: live.log lines cut the tool name, show text errors, fall back to the path', () => {
+    const line = (su: Record<string, unknown>) => liveLine('agy', JSON.stringify({ event: 'step_update', step_update: su }))
+    const named = line({ state: 'ACTIVE', step_type: 'tool', tool_name: 'run\ncommand token=example-token-value-0002', tool_info: { parameters: { CommandLine: 'ls' } } })!
+    expect(named).not.toContain('\n')
+    expect(named).not.toContain('example-token-value-0002')
+    expect(line({ state: 'ERROR', step_type: 'tool', tool_name: 'run_command', error: 'refused by policy' })).toBe('✗ run_command: refused by policy')
+    expect(line({ state: 'ERROR', step_type: 'tool', tool_name: 'run_command', tool_info: { error: 'denied' } })).toBe('✗ run_command: denied')
+    expect(line({ state: 'ACTIVE', step_type: 'tool', tool_name: 'write_file', tool_info: { parameters: { CommandLine: '', Path: 'C:\\w\\a.md' } } })).toBe('→ write_file: C:\\w\\a.md')
+  })
+
+  test('N248: every switch together in its fixed order; a rule with a line break is ignored', () => {
+    const a = BACKENDS.agy.build(
+      agySpec({ model: 'gemini-4-neon-high', isNew: false, sessionId: CONV, allowedTools: ['Bash(npm test)', 'Bash(a\nb)'], settings: { ...spec().settings, permissionMode: 'plan' } }),
+    ).argv
+    expect(a).toEqual([
+      'agy', '--input-format', 'stream-json', '--output-format', 'stream-json', '--disable-slash-commands',
+      '--mode', 'plan', '--sandbox', '--model', 'gemini-4-neon-high', '--conversation', CONV,
+      '--settings', '{"permissions":{"allow":["command(npm test)"]}}', '-p', '',
+    ])
+    expect(agyAllowRules(['Bash(a\nb)', 'Bash(a\rb)']).ignored).toHaveLength(2)
   })
 })

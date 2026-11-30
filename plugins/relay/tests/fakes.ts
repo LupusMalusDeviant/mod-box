@@ -218,6 +218,8 @@ export type Scenario =
   | 'model'
   // agy: a shell command refused in headless mode (denied_actions)
   | 'denied'
+  // agy: a key marker on stderr and a key body as a denied action (N240)
+  | 'denied-key'
 
 export type Call = { argv: string[]; cwd?: string; env: Record<string, string>; input?: string; attachment?: string; protocolFile?: string }
 
@@ -653,10 +655,13 @@ export function fakeWorld(
             num_turns: arg('--conversation') ? 2 : 1,
             usage: arg('--conversation') ? usage(2 * 16747, 2 * 1964, 2 * 1648, 2 * 12988) : usage(16747, 1964, 1648, 12988),
             ...(scenario === 'denied' ? { denied_actions: [{ action: 'command', display_name: 'Bash' }] } : {}),
+            ...(scenario === 'denied-key' ? { denied_actions: [{ action: 'command', display_name: 'Bash' }, { action: KEY_BODY, display_name: 'x' }] } : {}),
           }),
         ),
         scenario === 'done-then-error' || scenario === 'answer-exit1' ? 1 : 0,
-        scenario === 'denied'
+        scenario === 'denied-key'
+          ? `${KEY_LINES[0]}\n`
+          : scenario === 'denied'
           ? 'jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.\n'
           : scenario === 'leak'
             ? leakStderr
