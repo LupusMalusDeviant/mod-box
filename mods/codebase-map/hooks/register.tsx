@@ -7,15 +7,15 @@ import type { BlueprintStatus, MapData, MapEdge, MapFeature } from '../types'
 import {
   BLUEPRINT_DIR,
   CODE_ONLY,
-  EDGES_PATH,
+  INDEX_FILE,
   INDEX_PATH,
-  PAGE_PATH,
   blueprintSlugOf,
   buildMap,
   codeSpan,
   codeSpans,
   featureOf,
   isDrawn,
+  nameIn,
   parseStamp,
   relativeTo,
 } from './blueprint'
@@ -67,21 +67,37 @@ const checkStatus = async ($: EngineInterface, root: string, index: string): Pro
   return commits === 0 || files === 0 ? { kind: 'fresh', head } : { kind: 'behind', head, stamp, commits, files }
 }
 
-const loadMap = async ($: EngineInterface, root: string, index: string): Promise<MapData> => {
+// Der Blueprint-Ordner in der Schreibweise, in der er im Repo liegt (etwa "Docs/blueprints"). Gefragt wird erst,
+// wenn docs/blueprints/INDEX.md nicht gefunden wurde: ein Dateisystem, das Gross und Klein unterscheidet.
+// Ebenso der Name der INDEX-Datei (etwa "index.md"), wie ihn auch das Skript auflöst.
+const locate = async ($: EngineInterface, root: string): Promise<{ dir: string; file: string }> => {
+  const names = async (path: string, kind: 'dir' | 'file') =>
+    (await $.fs.list(path).catch(() => [])).filter(entry => entry.kind === kind).map(entry => entry.name)
+  const [wantTop = 'docs', wantSub = 'blueprints'] = BLUEPRINT_DIR.split('/')
+  const top = nameIn(await names(root, 'dir'), wantTop)
+  const dir = `${top}/${nameIn(await names(join(root, top), 'dir'), wantSub)}`
+  return { dir, file: nameIn(await names(join(root, dir), 'file'), INDEX_FILE) }
+}
+
+const loadMap = async ($: EngineInterface, root: string, index: string, dir: string, file: string): Promise<MapData> => {
   const features: Record<string, string> = {}
-  for (const entry of await $.fs.list(join(root, BLUEPRINT_DIR))) {
-    if (entry.kind === 'file' && entry.name.endsWith('.md') && entry.name !== 'INDEX.md') {
-      features[entry.name.slice(0, -3)] = await $.fs.read(join(root, `${BLUEPRINT_DIR}/${entry.name}`))
+  const entries = await $.fs.list(join(root, dir))
+  // Der INDEX unter dem Namen, den er im Ordner hat. Nur dieser eine Eintrag ist kein Feature: liegen INDEX.md und
+  // ein Feature index.md nebeneinander, bleibt das Feature.
+  const indexName = nameIn(entries.filter(entry => entry.kind === 'file').map(entry => entry.name), file)
+  for (const entry of entries) {
+    if (entry.kind === 'file' && entry.name.endsWith('.md') && entry.name !== indexName) {
+      features[entry.name.slice(0, -3)] = await $.fs.read(join(root, `${dir}/${entry.name}`))
     }
   }
   // edges.json ist die Quelle der Kanten; fehlt sie, liest buildMap den Mermaid-Block im INDEX.
   // Da, aber nicht lesbar (Zugriff verweigert): ein leerer Text, den buildMap als unlesbar meldet. null heisst "fehlt".
-  const edgesPath = join(root, EDGES_PATH)
+  const edgesPath = join(root, `${dir}/edges.json`)
   // Als fehlend gilt nur, was sicher nicht da ist. Scheitert schon die Frage danach, ist die Datei unlesbar,
   // auch wenn ein Leseversuch danach etwas lieferte: auf einen Zugriff, der halb geht, verlässt sich die Karte nicht.
   const isThere = await $.fs.exists(edgesPath).catch(() => null)
   const edges = isThere === false ? null : isThere === null ? '' : await $.fs.read(edgesPath).catch(() => '')
-  const hasPage = await $.fs.exists(join(root, PAGE_PATH)).catch(() => false)
+  const hasPage = await $.fs.exists(join(root, `${dir}/map.html`)).catch(() => false)
   return { ...buildMap(index, features, edges), hasPage }
 }
 
@@ -109,7 +125,16 @@ const unwireClaudeMd = async ($: EngineInterface, root: string, lang: Lang) => {
 
 const refresh = async ($: EngineInterface, isWiring: boolean, lang: Lang) => {
   const root = await $.session.root()
-  const index = await readOrNull($, join(root, INDEX_PATH)).catch(() => null)
+  let dir = BLUEPRINT_DIR
+  let file = INDEX_FILE
+  let index = await readOrNull($, join(root, INDEX_PATH)).catch(() => null)
+  if (index === null) {
+    const found = await locate($, root)
+    if (`${found.dir}/${found.file}` !== INDEX_PATH) {
+      index = await readOrNull($, join(root, `${found.dir}/${found.file}`)).catch(() => null)
+      if (index !== null) ({ dir, file } = found)
+    }
+  }
   if (index === null) {
     if ((await read($, status)) !== null) await update($, status, () => null)
     if ((await read($, mapData)) !== null) await update($, mapData, () => null)
@@ -117,7 +142,7 @@ const refresh = async ($: EngineInterface, isWiring: boolean, lang: Lang) => {
   }
   const [nextStatus, nextMap] = await Promise.all([
     checkStatus($, root, index).catch(() => null),
-    loadMap($, root, index).catch(() => null),
+    loadMap($, root, index, dir, file).catch(() => null),
   ])
   if (!same(await read($, status), nextStatus)) await update($, status, () => nextStatus)
   if (!same(await read($, mapData), nextMap)) await update($, mapData, () => nextMap)

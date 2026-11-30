@@ -27,7 +27,10 @@ const boot = async ($: any, on: any, seen: any[] = [], files: Record<string, str
   on('fs.read', (_$: any, e: any) => (norm(e.path) in files && !locked.includes(norm(e.path)) ? { value: files[norm(e.path)] } : { deny: 'none' }))
   on('fs.list', (_$: any, e: any) => {
     const dir = norm(e.path).replace(/\/$/, '') + '/'
-    return { value: Object.keys(files).filter(p => p.startsWith(dir)).map(p => ({ name: p.slice(dir.length), kind: 'file' })) }
+    // direct children only, a folder once: as the real listing gives them
+    const below = Object.keys(files).filter(p => p.startsWith(dir)).map(p => p.slice(dir.length).split('/'))
+    const names = [...new Set(below.map(parts => parts[0] as string))]
+    return { value: names.map(name => ({ name, kind: below.some(parts => parts[0] === name && parts.length > 1) ? 'dir' : 'file' })) }
   })
   on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: '' } }))
   on('command.run', () => ({ text: 'NOBODY' }))
@@ -167,6 +170,43 @@ describe('Codebase Map: edges.json and map.html through the file system', () => 
     await $.tool.call({ tool: 'Bash', command: 'ls' })
     await $.turn.complete({ turnId: 't1', answer: 'ok', durationMs: 1, isAborted: false, reason: 'answer' })
     expect(map().hasPage).toBe(true)
+  })
+
+  // Found on a real repo: the folder was "Docs/blueprints". The made-up file system here tells case apart.
+  const ROW = '| Feature | What | File |\n|---|---|---|\n| Alpha | first | [alpha.md](./alpha.md) |\n'
+
+  test('a blueprint under "Docs/blueprints" is found, with its edges and its page', options, async ($: any, on: any) => {
+    const map = state(on)
+    await boot($, on, [], {
+      '/w/Docs/blueprints/INDEX.md': ROW,
+      '/w/Docs/blueprints/alpha.md': '# Alpha\n',
+      '/w/Docs/blueprints/edges.json': edgesJson,
+      '/w/Docs/blueprints/map.html': '<!doctype html>',
+    })
+    expect(map().features.map((f: any) => f.slug)).toEqual(['alpha'])
+    expect(map().source).toBe('json')
+    expect(map().hasPage).toBe(true)
+  })
+
+  test('an index named "index.md" is found and is not taken for a feature', options, async ($: any, on: any) => {
+    const map = state(on)
+    await boot($, on, [], { '/w/docs/blueprints/index.md': ROW, '/w/docs/blueprints/alpha.md': '# Alpha\n' })
+    expect(map().features.map((f: any) => f.slug)).toEqual(['alpha'])
+  })
+
+  test('INDEX.md and a feature file index.md side by side: the feature keeps its files', options, async ($: any, on: any) => {
+    const map = state(on)
+    await boot($, on, [], {
+      '/w/docs/blueprints/INDEX.md': '| Feature | What | File |\n|---|---|---|\n| Index | search index | [index.md](./index.md) |\n',
+      '/w/docs/blueprints/index.md': '# Index\n\n## Files\n\n- `src/index/build.ts`\n',
+    })
+    expect(map().features.map((f: any) => [f.slug, f.files])).toEqual([['index', ['src/index/build.ts']]])
+  })
+
+  test('two folders that differ only in case: no guess is made', options, async ($: any, on: any) => {
+    const map = state(on)
+    await boot($, on, [], { '/w/Docs/blueprints/INDEX.md': ROW, '/w/DOCS/blueprints/INDEX.md': ROW })
+    expect(map() ?? null).toBe(null)
   })
 })
 

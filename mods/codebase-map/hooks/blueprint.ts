@@ -1,16 +1,26 @@
 import type { EdgeKind, EdgesFile, FeatureRole, MapData, MapEdge, MapFeature } from '../types'
 
 export const BLUEPRINT_DIR = 'docs/blueprints'
-export const INDEX_PATH = `${BLUEPRINT_DIR}/INDEX.md`
+export const INDEX_FILE = 'INDEX.md'
+export const INDEX_PATH = `${BLUEPRINT_DIR}/${INDEX_FILE}`
 export const EDGES_PATH = `${BLUEPRINT_DIR}/edges.json`
 export const PAGE_PATH = `${BLUEPRINT_DIR}/map.html`
 
-// Eigene Ausgaben und der CLAUDE.md-Verweis zählen nicht als Code-Änderung.
+// Der Name, unter dem ein Eintrag wirklich im Ordner liegt: der genaue, sonst der eine, der sich nur in Gross und
+// Klein unterscheidet ("Docs" für "docs"). Bei keinem oder mehreren bleibt es beim genauen Namen.
+export const nameIn = (names: readonly string[], want: string): string => {
+  if (names.includes(want)) return want
+  const close = names.filter(name => name.toLowerCase() === want.toLowerCase())
+  return close.length === 1 ? (close[0] ?? want) : want
+}
+
+// Eigene Ausgaben und der CLAUDE.md-Verweis zählen nicht als Code-Änderung. icase: der Ordner heisst in manchen
+// Repos "Docs/blueprints".
 export const CODE_ONLY = [
   '--',
   '.',
-  ':(exclude)docs/blueprints',
-  ':(exclude)docs/SkillUsed',
+  ':(exclude,icase)docs/blueprints',
+  ':(exclude,icase)docs/SkillUsed',
   ':(exclude)CLAUDE.md',
   ':(exclude).claude/CLAUDE.md',
 ]
@@ -266,4 +276,4 @@ export const featureOf = (map: MapData, rel: string): string | null => {
 }
 
 export const blueprintSlugOf = (rel: string): string | null =>
-  rel.startsWith(`${BLUEPRINT_DIR}/`) && rel.endsWith('.md') ? rel.slice(BLUEPRINT_DIR.length + 1, -3) : null
+  rel.toLowerCase().startsWith(`${BLUEPRINT_DIR}/`) && rel.endsWith('.md') ? rel.slice(BLUEPRINT_DIR.length + 1, -3) : null

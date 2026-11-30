@@ -28,7 +28,8 @@ export function featureSuggestions(map: MapData, token: string, lang: Lang) {
 
 /** One line for the model when a mentioned file belongs to a mapped feature; null otherwise. */
 export function mentionHint(map: MapData, rel: string, lang: Lang): string | null {
-  if (rel.startsWith(`${BLUEPRINT_DIR}/`)) return null
+  // also "Docs/blueprints": the folder is found in whatever case it has in the repo
+  if (rel.toLowerCase().startsWith(`${BLUEPRINT_DIR}/`)) return null
   const slug = featureOf(map, rel)
   const f = slug === null ? undefined : map.features.find(one => one.slug === slug)
   if (!f) return null

@@ -3,11 +3,13 @@
 // Aufruf:  node edges.mjs <repo> [--index docs/blueprints/INDEX.md] [--check] [--json] [--write] [--no-mermaid]
 // Ohne Abhängigkeiten; braucht nur Node und git.
 import { execFileSync } from 'node:child_process'
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
-import { join, relative, resolve, sep } from 'node:path'
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { dirname, join, resolve, sep } from 'node:path'
 
+import { codeOnly, langOf } from './code-only.mjs'
 import { schemaError } from './edges-schema.mjs'
 import { MAX_EDGES, MAX_FEATURES, renderPage } from './map-page.mjs'
+import { isWithinBy, wayToRepo } from './within.mjs'
 import { writeOutputs } from './write-outputs.mjs'
 
 const GENERATOR = 'edges.mjs 0.5.0'
@@ -32,17 +34,75 @@ ordnet jede Quelldatei einem Feature zu und gibt den Abschnitt "## Kanten (gepr�
   process.exit(0)
 }
 const repo = args.find((a, i) => !a.startsWith('--') && !['--index', '--lang'].includes(args[i - 1] ?? '')) ?? '.'
-const indexPath = resolve(repo, option('--index', 'docs/blueprints/INDEX.md'))
+// Ohne --index: docs/blueprints/INDEX.md, in der Schreibweise, in der der Ordner wirklich heisst (etwa
+// "Docs/blueprints"). Ein Dateisystem, das Gross und Klein unterscheidet, fände ihn sonst nicht; eines, das es
+// nicht tut, fände ihn, aber unter einem Pfad, den git anders schreibt. Je Ebene gewinnt der genaue Name, sonst
+// der eine Eintrag, der sich nur in Gross und Klein unterscheidet; bei mehreren bleibt es beim genauen Namen.
+const trueCase = (base, parts) => {
+  let at = base
+  const out = []
+  // Hinter einem Symlink wird nicht nachgesehen, auch nicht, was dort liegt: ab da gelten die genauen Namen,
+  // und die Prüfung unten weist den Pfad ab, wenn er aus dem Repo führt.
+  let isLinked = false
+  for (const want of parts) {
+    let names = []
+    if (!isLinked) try { names = readdirSync(at) } catch {}
+    const close = names.filter(n => n.toLowerCase() === want.toLowerCase())
+    const name = names.includes(want) || close.length !== 1 ? want : close[0]
+    out.push(name)
+    at = join(at, name)
+    try { isLinked ||= lstatSync(at).isSymbolicLink() } catch {}
+  }
+  return out.join('/')
+}
+// Gesucht wird nur ohne --index.
+// Liegt `target` in `root` (oder ist es `root`)? Beide aufgelöst (realpath); die Regel steht in within.mjs.
+const isWithin = (root, target) => isWithinBy(sep, root, target)
+const givenIndex = option('--index', null)
+const indexPath = resolve(repo, givenIndex ?? trueCase(resolve(repo), ['docs', 'blueprints', 'INDEX.md']))
 if (!existsSync(indexPath)) {
   console.error(`INDEX nicht gefunden: ${indexPath}\nErst die Feature-Tabelle und den Abschnitt "## Zuordnung" in INDEX.md schreiben, dann das Skript aufrufen.`)
   process.exit(2)
 }
+// Der selbst gefundene INDEX muss im Repo liegen: führt docs, blueprints oder INDEX.md als Symlink hinaus, wird
+// nichts gelesen. Wer --index angibt, hat den Pfad selbst gewählt.
+if (givenIndex === null) {
+  let isInside = false
+  try {
+    isInside = isWithin(realpathSync.native(resolve(repo)), realpathSync.native(indexPath))
+  } catch {}
+  if (!isInside) {
+    console.error(`Der INDEX liegt nicht im Repo (Symlink?): ${indexPath}\nNichts gelesen. Mit --index <pfad> lässt sich ein INDEX ausserhalb ausdrücklich angeben.`)
+    process.exit(2)
+  }
+}
 const warnings = []
-const blueprintDir = indexPath.replace(/[\\/][^\\/]+$/, '')
+// dirname, nicht "alles vor dem letzten Trennzeichen": zu "/INDEX.md" gehört "/", nicht der leere Pfad, der beim
+// Schreiben der Ordner des Aufrufers wäre.
+const blueprintDir = dirname(indexPath)
+// Gehört eine Datei des Repos zum Blueprint-Ordner? Entschieden am Ordner der Datei, wie das Dateisystem ihn
+// schreibt, nicht am Text ihres Pfades: git kann "DOCS/blueprints/x.md" nennen, was auf der Platte unter
+// "docs/blueprints" liegt, und "--index DOCS/BLUEPRINTS/INDEX.md" meint unter Windows denselben Ordner.
+// Ist der Blueprint-Ordner das Repo selbst, gehören nur die Dateien direkt darin dazu; liegt er ausserhalb, keine.
+const realOrNull = path => { try { return realpathSync.native(path) } catch { return null } }
+const repoReal = realOrNull(resolve(repo))
+const blueprintReal = realOrNull(blueprintDir)
+const realDirs = new Map()
+const isBlueprintFile = path => {
+  // Ausserhalb heisst auch: darüber. Ein INDEX in "/work" nimmt keine Datei des Repos "/work/repo" aus.
+  if (blueprintReal === null || repoReal === null || !isWithin(repoReal, blueprintReal)) return false
+  const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
+  if (!realDirs.has(dir)) realDirs.set(dir, realOrNull(join(repo, dir)))
+  const real = realDirs.get(dir)
+  if (real === null) return false
+  return blueprintReal === repoReal ? real === blueprintReal : isWithin(blueprintReal, real)
+}
 
 const SOURCE = /\.(cs|razor|cshtml|ts|tsx|js|jsx|mjs|cjs|go|py|java|kt)$/i
 const TEST = /(^|\/)(tests?|__tests__|spec|testing|mocks?|fakes?)\/|\.(test|spec)\.\w+$|_test\.go$|(^|\/)test_[^/]*\.py$|Tests?\.cs$|\.Tests?\//i
-const SKIP = /(^|\/)(bin|obj|node_modules|dist|build|out|vendor|generated|\.git)\//i
+// Auch mitgelieferte fremde Bibliotheken: wwwroot/lib (ASP.NET), bower_components, third_party, und jede
+// verkleinerte Datei (*.min.js). Sie gehören zu keinem Feature und sollen nicht als "ohne Zuordnung" auffallen.
+const SKIP = /(^|\/)(bin|obj|node_modules|bower_components|dist|build|out|vendor|third[-_]?party|generated|\.git|wwwroot\/lib)\/|\.min\.(js|mjs|cjs)$/i
 const ROOT_FILE = /(^|\/)(Program|Startup)\.cs$|ServiceExtensions\.cs$|(^|\/)DependencyInjection\//
 const CROSS = /^I?(Identity|IdentityContext|Settings|SettingsService|FileSystem|Audit|AuditLog|Telemetry|Logger|Log|Clock|TimeProvider|Options|Configuration)\w*$/
 
@@ -184,6 +244,7 @@ const strip = (text, path) => {
 const declared = new Map() // Name -> [{slug, path, line, kind}]
 const implementsOf = new Map() // Interface -> Set(slug)
 const texts = new Map()
+const usages = new Map() // Pfad -> Text nur mit Code, für die Suche nach Nutzungen
 const lineAt = (text, offset) => text.slice(0, offset).split('\n').length
 
 const DECL = {
@@ -193,15 +254,16 @@ const DECL = {
   py: /^class\s+([A-Za-z_]\w*)\s*(\([^)]*\))?/gm,
   java: /^[ \t]*(?:public\s+|protected\s+)?(?:abstract\s+|final\s+|sealed\s+)*(class|interface|enum|record)\s+([A-Z]\w*)([^{\n]*)/gm,
 }
-const langOf = path => (/\.(cs|razor|cshtml)$/i.test(path) ? 'cs' : /\.(ts|tsx|js|jsx|mjs|cjs)$/i.test(path) ? 'ts' : /\.go$/i.test(path) ? 'go' : /\.py$/i.test(path) ? 'py' : 'java')
 const addDecl = (name, entry) => (declared.get(name) ?? declared.set(name, []).get(name)).push(entry)
 const addImpl = (iface, slug) => (implementsOf.get(iface) ?? implementsOf.set(iface, new Set()).get(iface)).add(slug)
 const baseNames = list => [...list.matchAll(/([A-Z]\w*)(?:<[^>]*>)?/g)].map(m => m[1])
 
 for (const path of sources) {
   const slug = owner.get(path)
-  const text = strip(readText(join(repo, path)), path)
+  const raw = readText(join(repo, path))
+  const text = strip(raw, path)
   texts.set(path, text)
+  usages.set(path, codeOnly(raw, text, path))
   if (!slug) continue
   const lang = langOf(path)
   if (lang === 'cs' && !/\.cs$/i.test(path)) continue
@@ -257,11 +319,12 @@ const addEdge = (from, to, kind, via, proof) => {
 }
 const isCross = (name, slug) => role.get(slug) === 'cross' || CROSS.test(name)
 
-for (const [path, text] of texts) {
+for (const [path, text] of usages) {
   const from = owner.get(path)
   if (!from || ROOT_FILE.test(path) || role.get(from) === 'contract') continue
   const seen = new Set()
-  for (const m of text.matchAll(/\b[A-Za-z_]\w{2,}\b/g)) {
+  // Ein Bezeichner endet nicht vor einem Umlaut: "Papierkorb" in "Papierkorbübersicht" ist keine Nutzung.
+  for (const m of text.matchAll(/(?<![\p{L}\p{N}_])[A-Za-z_]\w{2,}(?![\p{L}\p{N}_])/gu)) {
     const name = m[0]
     if (seen.has(name)) continue
     const decl = unique.get(name)
@@ -415,15 +478,17 @@ const writeAll = outputs => {
   // Geschrieben wird nur in einen Ordner, der wirklich im Repo liegt (auch nach Auflösen von Symlinks).
   const inside = (() => {
     try {
-      const root = realpathSync(resolve(repo)), dir = realpathSync(blueprintDir)
-      return dir === root || dir.startsWith(root + sep)
+      return isWithin(realpathSync.native(resolve(repo)), realpathSync.native(blueprintDir))
     } catch { return false }
   })()
   if (!inside) fail(`Der Blueprint-Ordner liegt nicht im Repo: ${blueprintDir}. Nichts geschrieben.`)
   // Auch kein Symlink auf dem Weg dorthin: er könnte auf einen anderen Ordner des Repos zeigen,
   // und map.html landete dann auf einer gleichnamigen Datei der Anwendung.
-  const below = relative(resolve(repo), blueprintDir)
-  if (linkedPart(below.split(sep).join('/'), true) !== null) fail(`Der Blueprint-Ordner liegt hinter einem Symlink: ${blueprintDir}. Nichts geschrieben.`)
+  // Geprüft wird der Ordner, in den wirklich geschrieben wird, von ihm aus nach oben bis zum Repo (within.mjs),
+  // nicht ein daraus errechneter Pfad "relativ zum Repo": der kann unter Windows einen anderen Ordner meinen.
+  const way = wayToRepo(blueprintDir, realpathSync.native(resolve(repo)), { lstatSync, realpath: realpathSync.native, dirname })
+  if (way === 'linked') fail(`Der Blueprint-Ordner liegt hinter einem Symlink: ${blueprintDir}. Nichts geschrieben.`)
+  if (way !== 'ok') fail(`Vom Blueprint-Ordner führt kein Weg nach oben zum Repo: ${blueprintDir}. Nichts geschrieben.`)
   for (const [path] of outputs) {
     let isDir = false, isLinked = false
     try { const stat = lstatSync(path); isDir = stat.isDirectory(); isLinked = stat.isSymbolicLink() } catch {}
@@ -528,10 +593,12 @@ function checkBlueprints() {
   const ignored = path => { try { git('check-ignore', '-q', path); return true } catch { return false } }
   // Bezeichner aus allen versionierten Textdateien (auch Kommentare, csproj, Dockerfile, YAML) und alle Dateinamen ohne Endung.
   const tokens = new Set()
-  const TEXT_FILE = /\.(cs|razor|cshtml|ts|tsx|js|jsx|mjs|cjs|go|py|java|kt|csproj|fsproj|props|targets|json|ya?ml|toml|xml|config|sh|ps1|conf|env|example|sql|html|css|md)$|(^|\/)(Dockerfile[^/]*|Makefile|\.env[^/]*)$/i
+  const TEXT_FILE = /\.(cs|razor|cshtml|ts|tsx|js|jsx|mjs|cjs|go|py|java|kt|csproj|fsproj|props|targets|json|ya?ml|toml|xml|config|sh|ps1|conf|env|example|sql|html|css|md|txt)$|(^|\/)(Dockerfile[^/]*|Makefile|\.env[^/]*)$/i
   for (const path of tracked) {
+    // Der Blueprint belegt sich nicht selbst, auch nicht mit dem Namen einer seiner Dateien.
+    if (isBlueprintFile(path)) continue
     for (const part of path.split('/')) tokens.add(part.replace(/\..*$/, ''))
-    if (!TEXT_FILE.test(path) || SKIP.test(path) || path.startsWith(blueprintDir.slice(resolve(repo).length + 1).replace(/\\/g, '/'))) continue
+    if (!TEXT_FILE.test(path) || SKIP.test(path)) continue
     try { for (const m of readFileSync(join(repo, path), 'utf8').matchAll(/\b[A-Za-z_]\w{2,}\b/g)) tokens.add(m[0]) } catch {}
   }
   for (const f of features) {

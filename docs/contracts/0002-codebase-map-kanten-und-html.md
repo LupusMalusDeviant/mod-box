@@ -418,6 +418,321 @@ Das Review (gpt-6.1-sol) hat keinen hohen und zwei mittlere Befunde geliefert; d
 
 Weiter nicht durch einen Test gedeckt (aus Nachtrag 6): dass genau die Warnung über eine nicht aufgeräumte Hilfsdatei mit `--json` auf stderr erscheint. Geprüft ist der Weg mit einer anderen Warnung (unbekanntes Feature in der Zuordnung) und die Rückgabe von `writeOutputs` für sich.
 
+### 11.12 Nachtrag 8: aus dem Lauf auf einem echten Repo (BurgCloud, 30. November 2026)
+
+**Status: abgenommen am 30. November 2026.** Stand im Upstream: Zweig `fix/real-repo-findings`.
+
+Der Lauf auf der BurgCloud (26 Features, 287 Quelldateien, Commit `89c0429`) hat vier Befunde geliefert; der Nutzer hat entschieden: „Ja, beheben“.
+
+| Nr. | Festlegung | Betrifft |
+|---|---|---|
+| N42 | Ein Name zählt nur als Nutzung, wenn er im Code steht. Der Inhalt von Zeichenketten zählt nicht (`"Document" => "Dokument"`, eine Logmeldung, `console.debug('ChatHub …')`). Was in einer Zeichenkette Code ist, zählt weiter: `{…}` in `$"…"` und `f"…"`, `${…}` in JavaScript-Vorlagen und in Kotlin. Deklarationen, Routen und HTTP-Kanten lesen wie bisher. | 2.3 |
+| N43 | In Razor (`.razor`, `.cshtml`) bleiben Zeichenketten stehen, weil Attributwerte dort oft Code sind (`TItem="Document"`). Leer wird der Fliesstext hinter `@:`; `@`-Ausdrücke darin zählen. | 2.3 |
+| N44 | Ein Bezeichner endet nicht vor einem Buchstaben ausserhalb von ASCII: `Papierkorb` in `Papierkorbübersicht` ist keine Nutzung. | 2.3 |
+| N45 | Keine Quelldateien sind zusätzlich: alles unter `wwwroot/lib/`, `bower_components/`, `third_party/` (auch `third-party`, `thirdparty`) und jede Datei `*.min.js`, `*.min.mjs`, `*.min.cjs`. Sie erscheinen weder unter „ohne Zuordnung“ noch als Start einer Kante, auch wenn ein Glob der Zuordnung sie träfe. | 2.2 |
+| N46 | Ohne `--index` gilt `docs/blueprints/INDEX.md` in der Schreibweise, in der der Ordner im Repo liegt (etwa `Docs/blueprints`). Je Ebene gewinnt der genaue Name, sonst der eine Eintrag, der sich nur in Gross und Klein unterscheidet; bei mehreren bleibt es beim genauen Namen. Das Pane sucht ebenso, sobald es `docs/blueprints/INDEX.md` nicht findet. Geschrieben wird in den gefundenen Ordner. | 2.1, 3, 6 |
+| N47 | Ein langer Feature-Name im Knoten von `map.html` bricht auf zwei Zeilen um, statt nach einer gekürzt zu werden; alle Knoten sind dafür 62 statt 46 px hoch. Vom Nutzer aus zwei Varianten gewählt (A, zweizeilig; B wäre ein breiterer Knoten gewesen). Ein Wort, das länger ist als die Zeile, bricht im Wort; wo der Browser deutsche Silbentrennung hat, an einer Silbe. | 4 |
+
+Grenzen, die bleiben:
+
+- N42 liest mit Mustern, nicht mit einem Parser. Ein einzelnes Anführungszeichen ausserhalb einer Zeichenkette (in einem regulären Ausdruck, in JSX-Text) kann den Rest der Zeile als Zeichenkette gelten lassen; dann fehlt eine Kante, es entsteht keine falsche.
+- N43: ein Typname in einer C#-Zeichenkette innerhalb einer Ansicht (`ViewData["Title"] = "Document"`) zählt dort weiter als Nutzung.
+- N46: der Hinweistext des Pane für ein Feature nennt weiter `docs/blueprints/<slug>.md`, auch wenn der Ordner anders geschrieben ist.
+
+Gegenprobe auf demselben Klon der BurgCloud, alte Fassung (`main`, `f29cc8a`) gegen neue:
+
+| Messgrösse | vorher | nachher |
+|---|---|---|
+| Kanten | 125 | 118 |
+| Kanten, deren Beleg nur in einer Zeichenkette oder in Fliesstext steht | 7 | 0 |
+| neue Kanten | – | 0 |
+| Kanten mit kürzerer `via`-Liste (Namen nur aus Zeichenketten) | – | 6 |
+| Dateien ohne Zuordnung | 8 (davon 4 unter `wwwroot/lib`) | 4 |
+
+| Befehl | Ergebnis |
+|---|---|
+| `claude plugin validate .` | bestanden; dieselben 3 Typhinweise in `hooks/register.tsx` wie auf `main`, 1 Hinweis zum fehlenden Icon |
+| `claude plugin test .` | 25 bestanden, 0 fehlgeschlagen |
+| `node --test mapper/scripts/edges.test.mjs` | 57 bestanden, 0 fehlgeschlagen (unter Windows) |
+
+Im Browser auf der Karte der BurgCloud bei 1280 und 320 px: 26 Knoten, kein Name abgeschnitten, kein Überlauf, keine Konsolenfehler.
+
+Von den acht neuen Skripttests zu N42 bis N46 scheitern sieben an der alten Fassung. Der achte (Ordner `Docs/blueprints`) besteht unter Windows auch dort, weil das Dateisystem Gross und Klein nicht unterscheidet; er greift erst in der CI unter Ubuntu.
+
+Berichtigung: die erste Grenze oben („es entsteht keine falsche“) hat für die Fassung des Commits `9cd23ed` nicht gestimmt; ein Anführungszeichen in einem regulären Ausdruck konnte dort eine falsche Kante erzeugen (Befund 6 in Nachtrag 9). Die Grenze gilt in der Fassung von Nachtrag 9, mit der dort genannten Ausnahme.
+
+### 11.13 Nachtrag 9: aus dem Codex-Review des Commits `9cd23ed` (30. November 2026)
+
+**Status: abgenommen am 30. November 2026.** Stand im Upstream: Zweig `fix/real-repo-findings`.
+
+Das Review (gpt-6.1-sol) hat keinen hohen und neun mittlere Befunde geliefert; der Nutzer hat entschieden: „Ja, beheben“.
+
+| Nr. | Festlegung | Betrifft |
+|---|---|---|
+| N48 | Was als Code gilt, liest ein eigener Abtaster (`mapper/scripts/code-only.mjs`) statt eines Musters je Sprache. Er zählt die Klammertiefe eines Ausdrucks in einer Zeichenkette und liest darin wieder Zeichenketten und Kommentare. Länge und Zeilen des Textes bleiben gleich. Ersetzt die Umsetzung von N42, nicht ihre Festlegung. | 2.3 |
+| N49 | Wörtlich und kein Code sind: `{{…}}` in `$"…"` und `f"…"`, `\${…}` in JavaScript und Kotlin. Bei `$$"""…"""` öffnen erst so viele Klammern wie Dollarzeichen. Eine C#-Rohzeichenkette endet erst mit so vielen Anführungszeichen, wie sie begonnen hat. | 2.3 |
+| N50 | Python: jede Zeichenkette zählt nicht, mit und ohne Präfix, auch über drei Anführungszeichen (Docstrings). In einem Ausdruck `{x:#x}` ist `#` kein Kommentar. | 2.3 |
+| N51 | Eine Zeichenkette, die in ihrer Zeile nicht endet, gilt bis zum Zeilenende; die nächste Zeile ist wieder Code. In JavaScript und Python setzt `\` am Zeilenende sie fort. | 2.3 |
+| N52 | JavaScript: nach `( , = : [ ! & | ? { ; + - * % ~ ^`, am Dateianfang und nach `return`, `typeof`, `case`, `in`, `of`, `void`, `delete`, `throw`, `yield`, `await`, `do`, `else` beginnt mit `/` ein regulärer Ausdruck; sein Inhalt zählt nicht. Sonst ist `/` eine Division. | 2.3 |
+| N53 | Hinter `@:` ist `@@` ein wörtliches `@` und kein Ausdruck. Ergänzt N43. | 2.3 |
+| N54 | Das Pane löst auch den Namen der INDEX-Datei auf (etwa `index.md`), wie das Skript, und hält sie nicht für ein Feature. Ergänzt N46. | 6 |
+
+Grenzen, die bleiben:
+
+- N52 ist eine Regel, kein Parser: ein regulärer Ausdruck direkt nach `)`, `]`, `}` oder einem Namen (`if (x) /"/.test(s)`) wird als Division gelesen. Enthält er ein Anführungszeichen, kann in dieser Zeile eine falsche Kante entstehen. Über die Zeile hinaus wirkt es nicht (N51).
+- Ein Ausdruck `{…}` in einer einzeiligen Zeichenkette, der über das Zeilenende geht (C# ab 11), wird ab der nächsten Zeile als gewöhnlicher Code gelesen.
+- N43 bleibt: in Razor zählen Zeichenketten weiter.
+
+Gegenprobe auf demselben Klon der BurgCloud, Fassung des Commits `9cd23ed` gegen diese:
+
+| Messgrösse | `9cd23ed` | jetzt |
+|---|---|---|
+| Kanten | 118 | 116 |
+| neue Kanten | – | 0 |
+| weggefallen | – | 2, beide aus dem Docstring von `scripts/lokal-office-probe.py` (Zeilen 8 und 17) |
+| übrige Kanten mit geändertem Beleg oder geänderter `via`-Liste | – | 0 |
+
+| Befehl | Ergebnis |
+|---|---|
+| `claude plugin validate .` | bestanden; dieselben 3 Typhinweise in `hooks/register.tsx` wie auf `main`, 1 Hinweis zum fehlenden Icon |
+| `claude plugin test .` | 26 bestanden, 0 fehlgeschlagen |
+| `node --test mapper/scripts/edges.test.mjs` | 68 bestanden, 0 fehlgeschlagen (unter Windows) |
+
+Je Befund des Reviews steht ein Test mit dem dort genannten Fall. Nicht gedeckt: Kotlin-Rohzeichenketten und Zeichenketten in Go mit `\` am Zeilenende.
+
+### 11.14 Nachtrag 10: aus dem Codex-Review des Commits `6d4bc9b` (30. November 2026)
+
+**Status: abgenommen am 30. November 2026.** Stand im Upstream: Zweig `fix/real-repo-findings`.
+
+Das Review (gpt-6.1-sol) hat keinen hohen und sechs mittlere Befunde geliefert; der Nutzer hat entschieden: „Alle sechs“.
+
+| Nr. | Festlegung | Betrifft |
+|---|---|---|
+| N55 | Der Abtaster liest einen Namen ganz: Buchstaben jeder Schrift, Ziffern und `_`; in JavaScript, Java und Kotlin gehört `$` dazu. `$return` ist nicht `return`, `Papierkorbübersicht` nicht `Papierkorb`. Schärft N44 und N52. | 2.3 |
+| N56 | In `{…}` einer `$"…"`- oder `f"…"`-Zeichenkette ist alles ab dem ersten `:` ausserhalb von Klammern die Formatangabe und zählt nicht (`{count:N2}`, `{x:#x}`). Ein Ausdruck in der Formatangabe (`{x:{width}}`) zählt. `::` beginnt keine Formatangabe. Ersetzt den zweiten Satz von N50. | 2.3 |
+| N57 | Python: `\N{…}` ist ein benanntes Zeichen und kein Ausdruck. In einer Rohzeichenkette (`rf"…"`) schützt `\` nur das Anführungszeichen; `\{` öffnet weiter einen Ausdruck. Ein `#` in einem Ausdruck ist ein Kommentar, wenn die Zeichenkette über mehrere Zeilen gehen darf (ab Python 3.12), in einer einzeiligen nicht. | 2.3 |
+| N58 | Razor: `@:` leitet nur am Anfang einer Zeile Text ein. Ein Ausdruck dahinter ist `@(…)` mit zueinander passenden Klammern oder `@Name`, gefolgt von `.Name`, `(…)` und `[…]`. Schärft N43 und N53. | 2.3 |
+| N59 | Eine Folge von `{{` wird in einem Schritt gelesen; die Laufzeit wächst mit der Länge des Textes, nicht mit ihrem Quadrat. | 2.3 |
+
+Grenzen, die bleiben: die aus Nachtrag 9. Dazu: Klammern in einer Zeichenkette innerhalb eines Razor-Ausdrucks (`@(F(")"))`) zählen beim Abgleich der Klammern mit.
+
+Gegenprobe auf demselben Klon der BurgCloud, Fassung des Commits `6d4bc9b` gegen diese: 116 Kanten vorher und nachher, keine neue, keine weggefallen, kein geänderter Beleg.
+
+| Befehl | Ergebnis |
+|---|---|
+| `claude plugin validate .` | bestanden; dieselben 3 Typhinweise in `hooks/register.tsx` wie auf `main`, 1 Hinweis zum fehlenden Icon |
+| `claude plugin test .` | 26 bestanden, 0 fehlgeschlagen |
+| `node --test mapper/scripts/edges.test.mjs` | 73 bestanden, 0 fehlgeschlagen (unter Windows) |
+
+Je Befund des Reviews steht ein Test mit dem dort genannten Fall; der zu N59 liest 200.000 Klammerpaare und verlangt weniger als 2 Sekunden.
+
+### 11.15 Nachtrag 11: aus dem Codex-Review des Commits `aa63db2` (30. November 2026)
+
+**Status: abgenommen am 30. November 2026.** Stand im Upstream: Zweig `fix/real-repo-findings`.
+
+Das Review (gpt-6.1-sol) hat keinen hohen, sechs mittlere und einen niedrigen Befund geliefert; der Nutzer hat entschieden: beheben wie empfohlen, alle ausser Befund 6.
+
+| Nr. | Festlegung | Betrifft |
+|---|---|---|
+| N60 | Der INDEX, den das Skript ohne `--index` selbst findet, muss im Repo liegen. Führt `docs`, `blueprints` oder `INDEX.md` als Symlink hinaus, endet der Lauf mit 2 und liest nichts. Mit `--index` bleibt ein INDEX ausserhalb lesbar wie bisher; geschrieben wird dort weiterhin nicht (N23). Ergänzt N46. | 2.1, 3 |
+| N61 | Die Laufzeit des Abtasters wächst mit der Länge des Textes, auch bei vielen regulären Ausdrücken in einer Zeile und bei vielen Klammern ohne Gegenstück hinter `@:`. Ergänzt N59. | 2.3 |
+| N62 | Ausdrücke in Zeichenketten werden bis 100 Ebenen tief gelesen. Darüber gilt der Ausdruck als Text der Zeichenkette; der Lauf endet ohne Absturz. | 2.3 |
+| N63 | Python: fehlt bei `\N{` die schliessende Klammer in der Zeile, gelten nur die zwei Zeichen `\N` als Maskierung. Die Regel aus N51 gilt auch hier. Schärft N57. | 2.3 |
+| N64 | Das Pane hält nur den einen Eintrag für den INDEX, unter dem es ihn gelesen hat. Liegen `INDEX.md` und ein Feature `index.md` nebeneinander, bleibt das Feature mit seinen Dateien. Schärft N54. | 6 |
+
+Grenzen, die bleiben: die aus den Nachträgen 9 und 10. Dazu:
+
+- Befund 6 des Reviews, nicht behoben: eine Zeile, die innerhalb einer mehrzeiligen C#-Zeichenkette in einer Razor-Datei mit `@:` beginnt, gilt als Textzeile; ein Name darin zählt dann nicht. Sie zu erkennen hiesse, Razor-Dateien ganz abzutasten, was N43 ausschliesst.
+- N62: jenseits von 100 Ebenen ist nicht festgelegt, was als Code gilt.
+
+Gegenprobe auf demselben Klon der BurgCloud, Fassung des Commits `aa63db2` gegen diese: 116 Kanten vorher und nachher, keine neue, keine weggefallen, kein geänderter Beleg.
+
+| Befehl | Ergebnis |
+|---|---|
+| `claude plugin validate .` | bestanden; dieselben 3 Typhinweise in `hooks/register.tsx` wie auf `main`, 1 Hinweis zum fehlenden Icon |
+| `claude plugin test .` | 27 bestanden, 0 fehlgeschlagen |
+| `node --test mapper/scripts/edges.test.mjs` | 77 bestanden, 0 fehlgeschlagen, 0 übersprungen (unter Windows) |
+
+Je behobenem Befund steht ein Test: N60 mit einer Junction aus dem Repo hinaus, N61 mit 300.000 regulären Ausdrücken in einer Zeile und 100.000 offenen Klammern (je unter 3 Sekunden), N62 mit 1.500 Ebenen.
+
+### 11.16 Nachtrag 12: aus dem Codex-Review des Commits `51b8b2c` (30. November 2026)
+
+**Status: abgenommen am 30. November 2026.** Stand im Upstream: Zweig `fix/real-repo-findings`.
+
+Das Review (gpt-6.1-sol) hat keinen hohen, vier mittlere und zwei niedrige Befunde geliefert; der Nutzer hat entschieden: „Ja, beheben“.
+
+| Nr. | Festlegung | Betrifft |
+|---|---|---|
+| N65 | Eine Folge von `$` ohne Zeichenkette dahinter (C#) wird in einem Schritt gelesen. Ergänzt N61. | 2.3 |
+| N66 | Python: auch eine Rohzeichenkette (`r"…"`, `rf"…"`, `rb"…"`) geht hinter `\` am Zeilenende in der nächsten Zeile weiter. Ergänzt N51 und N57. | 2.3 |
+| N67 | Python: `\N{…}` ist auch in einer Formatangabe ein benanntes Zeichen (`{value:\N{SNOWMAN}}`); in einer Rohzeichenkette bleibt es dort ein Ausdruck. Ergänzt N56 und N57. | 2.3 |
+| N68 | Kotlin: Blockkommentare dürfen ineinander liegen; der äussere endet mit seinem eigenen `*/`. In den übrigen Sprachen endet ein Blockkommentar am ersten `*/`. | 2.3 |
+| N69 | Ein Zeichen in Hochkommas ausserhalb der Grundebene (`'😀'`) ist ein Zeichen. | 2.3 |
+| N70 | Die Suche nach dem INDEX sieht hinter einem Symlink nicht nach, auch nicht in die Liste eines Ordners: ab dem Symlink gelten die genauen Namen `blueprints` und `INDEX.md`. Gesucht wird nur ohne `--index`. Schärft N60. | 2.1 |
+
+Folge von N70: liegt hinter einem Symlink `docs` ein Ordner in anderer Schreibweise (`Blueprints`), endet der Lauf auf einem Dateisystem, das Gross und Klein unterscheidet, mit „INDEX nicht gefunden“, sonst mit „liegt nicht im Repo“. Beide Male mit 2 und ohne Ausgabe.
+
+Grenzen, die bleiben: die aus den Nachträgen 9 bis 11.
+
+Gegenprobe auf demselben Klon der BurgCloud, Fassung des Commits `51b8b2c` gegen diese: 116 Kanten vorher und nachher, keine neue, keine weggefallen, kein geänderter Beleg.
+
+| Befehl | Ergebnis |
+|---|---|
+| `claude plugin validate .` | bestanden; dieselben 3 Typhinweise in `hooks/register.tsx` wie auf `main`, 1 Hinweis zum fehlenden Icon |
+| `claude plugin test .` | 27 bestanden, 0 fehlgeschlagen |
+| `node --test mapper/scripts/edges.test.mjs` | 82 bestanden, 0 fehlgeschlagen, 0 übersprungen (unter Windows) |
+
+Je Befund des Reviews steht ein Test mit dem dort genannten Fall; der zu N65 liest 400.000 Dollarzeichen und verlangt weniger als 3 Sekunden, der zu N70 legt den Ordner hinter der Junction als `Blueprints` an.
+
+### 11.17 Nachtrag 13: aus dem Codex-Review des Commits `c8d2909` (30. November 2026)
+
+**Status: abgenommen am 30. November 2026.** Stand im Upstream: Zweig `fix/real-repo-findings`.
+
+Das Review (gpt-6.1-sol) hat keinen hohen, zwei mittlere und einen niedrigen Befund geliefert; der Nutzer hat entschieden: Befund 3 beheben, 1 und 2 als Grenzen.
+
+| Nr. | Festlegung | Betrifft |
+|---|---|---|
+| N71 | Ob ein Pfad im Repo liegt, entscheidet der relative Weg vom Repo zu ihm (führt nicht nach oben, nicht auf ein anderes Laufwerk), nicht der Anfang des Pfadtextes. Ein Repo im Wurzelordner eines Laufwerks (`X:\`, `/`) gilt damit als das, was es ist. Gilt für die Prüfung aus N60 und für die vor dem Schreiben (N23); die zweite hatte denselben Fehler schon auf `main`. | 2.1, 3 |
+
+Grenzen, die neu dazukommen (Befunde 1 und 2, nicht behoben):
+
+- C#: doppelte Klammern in einer Formatangabe (`$"{value:{{Document}}}"`) gelten als Ausdruck; ein Name darin zählt als Nutzung.
+- Python: eine Formatangabe, die hinter `\` am Zeilenende in der nächsten Zeile weitergeht, gilt dort als Code. `\\N{…}` in einer Formatangabe wird als benanntes Zeichen gelesen, obwohl es ein maskierter Rückstrich vor einem Ausdruck ist.
+
+Die übrigen Grenzen aus den Nachträgen 9 bis 11 bleiben.
+
+Gegenprobe auf demselben Klon der BurgCloud: die JSON-Ausgabe ist Byte für Byte dieselbe wie mit dem Commit `c8d2909`; ein Lauf mit `--html` endet mit 0.
+
+| Befehl | Ergebnis |
+|---|---|
+| `claude plugin validate .` | bestanden; dieselben 3 Typhinweise in `hooks/register.tsx` wie auf `main`, 1 Hinweis zum fehlenden Icon |
+| `claude plugin test .` | 27 bestanden, 0 fehlgeschlagen |
+| `node --test mapper/scripts/edges.test.mjs` | 85 bestanden, 0 fehlgeschlagen, 0 übersprungen (unter Windows) |
+
+Die drei neuen Tests prüfen die Regel mit Windows- und mit Unix-Pfaden (`path.win32`, `path.posix`), gleich auf welchem System sie laufen. Nicht geprüft: ein echter Lauf des Skripts auf einem Repo in einer Laufwerkswurzel.
+
+### 11.18 Nachtrag 14: aus dem Codex-Review des Commits `bd76471` (30. November 2026)
+
+**Status: abgenommen am 30. November 2026.** Stand im Upstream: Zweig `fix/real-repo-findings`.
+
+Das Review (gpt-6.1-sol) hat einen mittleren Befund geliefert; der Nutzer hat entschieden: „Ja, beheben“.
+
+| Nr. | Festlegung | Betrifft |
+|---|---|---|
+| N72 | Ersetzt die Regel in N71: ein Pfad liegt im Repo, wenn er der Repo-Ordner selbst ist oder mit ihm und einem Trennzeichen beginnt. Verglichen werden die aufgelösten Pfade genau, auch in Gross und Klein: `X:\work\REPO` liegt nicht in `X:\work\repo` (Windows kann beide nebeneinander haben). Ein Repo-Ordner, der schon auf dem Trennzeichen endet (`X:\`, `/`), bekommt kein zweites. | 2.1, 3 |
+
+Berichtigung zu N71: der Vergleich über den relativen Weg hat unter Windows Gross und Klein nicht unterschieden und damit einen Nachbarordner in anderer Schreibweise für das Repo gehalten. Die Prüfung auf `main` hatte diese Lücke nicht; sie war mit dem Commit `bd76471` hineingekommen und ist nie gepusht worden.
+
+Gegenprobe auf demselben Klon der BurgCloud: die JSON-Ausgabe ist Byte für Byte dieselbe wie mit dem Commit `bd76471`; ein Lauf mit `--html` endet mit 0.
+
+| Befehl | Ergebnis |
+|---|---|
+| `claude plugin validate .` | bestanden; dieselben 3 Typhinweise in `hooks/register.tsx` wie auf `main`, 1 Hinweis zum fehlenden Icon |
+| `claude plugin test .` | 27 bestanden, 0 fehlgeschlagen |
+| `node --test mapper/scripts/edges.test.mjs` | 86 bestanden, 0 fehlgeschlagen, 0 übersprungen (unter Windows) |
+
+Vier Tests prüfen die Regel mit beiden Trennzeichen, darunter der Nachbarordner in anderer Schreibweise. Nicht geprüft: ein echter Lauf auf einem Ordner mit eingeschalteter Unterscheidung von Gross und Klein und auf einem Repo in einer Laufwerkswurzel.
+
+### 11.19 Nachtrag 15: aus dem Codex-Review des Commits `7baa252` (30. November 2026)
+
+**Status: abgenommen am 30. November 2026.** Stand im Upstream: Zweig `fix/real-repo-findings`.
+
+Das Review (gpt-6.2-sol) hat einen mittleren und zwei niedrige Befunde geliefert, alle für ein Repo in einer Laufwerkswurzel; der Nutzer hat entschieden: „Ja, beheben“.
+
+| Nr. | Festlegung | Betrifft |
+|---|---|---|
+| N73 | Der Blueprint-Ordner ist der Ordner der INDEX-Datei, auch wenn sie in der Wurzel des Dateisystems liegt (`/INDEX.md` gehört zu `/`). Er ist nie der leere Pfad, also nie der Ordner, aus dem das Skript aufgerufen wurde. | 3 |
+| N74 | `--check` nimmt als Beleg für einen Bezeichner jede Textdatei des Repos ausser denen im Blueprint-Ordner. Was dazugehört, entscheidet der Pfad relativ zum Repo an einer Ordnergrenze: `docs/blueprints-notes/` gehört nicht dazu. Ist der Blueprint-Ordner das Repo selbst, gehören die Dateien direkt in der Wurzel dazu. | 5 |
+| N75 | Vor dem Vergleich aus N72 werden beide Pfade so aufgelöst, wie das Dateisystem sie schreibt (`realpathSync.native`): `x:\repo` und `X:\repo` sind dasselbe Laufwerk. Der Vergleich selbst bleibt genau. | 2.1, 3 |
+
+Folge von N74: bisher galt jeder Pfad, der mit `docs/blueprints` beginnt, als Blueprint, also auch `docs/blueprints-notes/`. Ein Bezeichner, der nur dort steht, gilt jetzt als im Repo vorhanden.
+
+Gegenprobe auf demselben Klon der BurgCloud: die JSON-Ausgabe ist Byte für Byte dieselbe wie mit dem Commit `7baa252`; ein Lauf mit `--html` endet mit 0; `--check` meldet dieselben Befunde zu Pfaden und Bezeichnern wie die Fassung von `main`.
+
+| Befehl | Ergebnis |
+|---|---|
+| `claude plugin validate .` | bestanden; dieselben 3 Typhinweise in `hooks/register.tsx` wie auf `main`, 1 Hinweis zum fehlenden Icon |
+| `claude plugin test .` | 27 bestanden, 0 fehlgeschlagen |
+| `node --test mapper/scripts/edges.test.mjs` | 90 bestanden, 0 fehlgeschlagen, 0 übersprungen (unter Windows) |
+
+Vier neue Tests: INDEX in der Repo-Wurzel bei Aufruf aus einem anderen Ordner, ein Bezeichner nur im Blueprint, ein Nachbarordner mit gleichem Anfang, der Laufwerksbuchstabe in anderer Schreibweise (nur unter Windows, in der CI unter Ubuntu übersprungen). Nicht geprüft und hier nicht prüfbar: ein echter Lauf auf einem Repo in der Wurzel eines Laufwerks oder des Dateisystems; N73 ist dort nur durch die Regel von `dirname` gedeckt.
+
+### 11.20 Nachtrag 16: aus dem Codex-Review des Commits `14c2fb1` (30. November 2026)
+
+**Status: abgenommen am 30. November 2026.** Stand im Upstream: Zweig `fix/real-repo-findings`.
+
+Das Review (gpt-6.2-sol) hat einen hohen, zwei mittlere und zwei niedrige Befunde geliefert; der Nutzer hat entschieden: beheben wie empfohlen, alle ausser dem letzten.
+
+| Nr. | Festlegung | Betrifft |
+|---|---|---|
+| N76 | Geschrieben wird nur, wenn sich der Blueprint-Ordner als Pfad unterhalb des Repos schreiben lässt, so wie beide angegeben wurden. Geht das nicht (etwa `--index \\?\C:\…` gegen ein Repo `c:\…`), endet der Lauf mit 2 und schreibt nichts: die Prüfung auf Symlinks (N23) geht diesen Pfad Teil für Teil ab und hätte sonst nichts abzugehen. Ergänzt N72 und N75. | 3 |
+| N77 | Welche Dateien zum Blueprint-Ordner gehören (N74), bestimmt der Pfad, wie das Dateisystem ihn schreibt: `--index DOCS/BLUEPRINTS/INDEX.md` meint unter Windows denselben Ordner wie `docs/blueprints`. | 5 |
+| N78 | `--check`: eine Datei im Blueprint-Ordner belegt einen Bezeichner auch nicht mit ihrem Namen. Schärft N74. | 5 |
+| N79 | `--check`: auch `.txt`-Dateien sind Textdateien, deren Inhalt einen Bezeichner belegt. | 5 |
+
+Berichtigung zu N75: mit dem Commit `14c2fb1` kam der Aufruf aus N76 an der Prüfung auf Symlinks vorbei und schrieb durch eine Junction in einen anderen Ordner des Repos. Die Fassung davor hat ihn abgewiesen. Der Commit ist nie gepusht worden.
+
+Nicht behoben (Befund 5 des Reviews): der Test zu N73 legt den INDEX in die Wurzel des Repos, nicht in die des Dateisystems; den Fall `/INDEX.md` prüft kein Test.
+
+Gegenprobe auf demselben Klon der BurgCloud: die JSON-Ausgabe ist Byte für Byte dieselbe wie mit dem Commit `14c2fb1`; ein Lauf mit `--html` endet mit 0; `--check` meldet dieselben Befunde zu Pfaden und Bezeichnern.
+
+| Befehl | Ergebnis |
+|---|---|
+| `claude plugin validate .` | bestanden; dieselben 3 Typhinweise in `hooks/register.tsx` wie auf `main`, 1 Hinweis zum fehlenden Icon |
+| `claude plugin test .` | 27 bestanden, 0 fehlgeschlagen |
+| `node --test mapper/scripts/edges.test.mjs` | 93 bestanden, 0 fehlgeschlagen, 0 übersprungen (unter Windows) |
+
+Drei neue Tests; alle drei scheitern an der Fassung des Commits `14c2fb1`, darunter der zu N76 mit einer echten Junction. Zwei davon (N76, N77) laufen nur unter Windows und werden in der CI unter Ubuntu übersprungen, ebenso der zu N75.
+
+### 11.21 Nachtrag 17: aus dem Codex-Review des Commits `9b6655b` (30. November 2026)
+
+**Status: abgenommen am 30. November 2026.** Stand im Upstream: Zweig `fix/real-repo-findings`.
+
+Das Review (gpt-6.2-sol) hat einen hohen, einen mittleren und zwei niedrige Befunde geliefert; der Nutzer hat entschieden: 1 bis 3 beheben, 4 als Grenze.
+
+Gemeinsame Ursache der Befunde 1 bis 3: an zwei Stellen wurde ein Pfad „relativ zum Repo“ errechnet, und die Funktion dafür unterscheidet unter Windows Gross und Klein nicht. Beide Stellen rechnen jetzt nicht mehr, sondern sehen nach.
+
+| Nr. | Festlegung | Betrifft |
+|---|---|---|
+| N80 | Ersetzt N76 und den Teil von N23, der den Weg zum Blueprint-Ordner prüft: vor dem Schreiben geht das Skript vom Blueprint-Ordner, so wie er angegeben wurde, Ordner für Ordner nach oben. Ist ein Ordner aufgelöst das Repo, ist der Weg in Ordnung. Ist er vorher ein Symlink oder eine Junction, endet der Lauf mit 2 („liegt hinter einem Symlink“). Kommt der Weg nie beim Repo an oder lässt sich ein Ordner nicht lesen, endet er mit 2 („kein Weg nach oben zum Repo“). Geschrieben wird in keinem dieser Fälle. | 3 |
+| N81 | Ersetzt die Regel in N74 und N77: eine Datei des Repos gehört zum Blueprint-Ordner, wenn ihr Ordner, wie das Dateisystem ihn schreibt, der Blueprint-Ordner ist oder darin liegt. Ist der Blueprint-Ordner das Repo selbst, gehören nur die Dateien direkt darin dazu. Liegt er ausserhalb des Repos, gehört keine Datei des Repos dazu. | 5 |
+
+Folge von N80: ein Link, der genau auf das Repo zeigt, ist ein anderer Name dafür und beendet den Weg; darunter wird wie im Repo weitergeprüft. Ein INDEX, der mit `\\?\C:\…` angegeben ist, wird nicht mehr allein deshalb abgewiesen (das war N76), sondern nur, wenn auf seinem Weg ein Link liegt.
+
+Grenze, die neu dazukommt (Befund 4, nicht behoben): `--check` nimmt Textdateien unter den ausgenommenen Ordnern (`vendor/`, `node_modules/` und die übrigen aus N45) und Endungen ausserhalb seiner Liste (etwa `.rst`) nicht als Beleg.
+
+Gegenprobe auf demselben Klon der BurgCloud: die JSON-Ausgabe ist Byte für Byte dieselbe wie mit dem Commit `9b6655b`; ein Lauf mit `--html` endet mit 0; `--check` meldet dieselben Befunde zu Pfaden und Bezeichnern.
+
+| Befehl | Ergebnis |
+|---|---|
+| `claude plugin validate .` | bestanden; dieselben 3 Typhinweise in `hooks/register.tsx` wie auf `main`, 1 Hinweis zum fehlenden Icon |
+| `claude plugin test .` | 27 bestanden, 0 fehlgeschlagen |
+| `node --test mapper/scripts/edges.test.mjs` | 101 bestanden, 0 fehlgeschlagen, 0 übersprungen (unter Windows) |
+
+Acht neue Tests. Sechs prüfen N80 an einem nachgebildeten Dateisystem, darunter die Lage aus dem Review (Nachbarordner `REPO` als Junction in einen Unterordner von `repo`): ein Ordner mit eingeschalteter Unterscheidung von Gross und Klein lässt sich hier nicht anlegen, ein echter Lauf dieser Lage fehlt also. Die echte Junction aus Nachtrag 16 wird weiter abgewiesen. Zu N81: ein Test mit einer Datei, die git unter `DOCS/blueprints` führt (nur unter Windows; scheitert an der Fassung des Commits `9b6655b`), und einer mit einem INDEX ausserhalb des Repos.
+
+### 11.22 Nachtrag 18: aus dem Codex-Review des Commits `e3cdb00` (30. November 2026)
+
+**Status: abgenommen am 30. November 2026.** Stand im Upstream: Zweig `fix/real-repo-findings`.
+
+Das Review (gpt-6.2-sol) hat keinen hohen, einen mittleren und einen niedrigen Befund geliefert, keinen zur Schreibprüfung aus N80; der Nutzer hat entschieden: „Ja, beheben“.
+
+| Nr. | Festlegung | Betrifft |
+|---|---|---|
+| N82 | Schärft N81: „ausserhalb des Repos“ heisst auch darüber. Ein INDEX in `/work` nimmt bei `--check` keine Datei des Repos `/work/repo` aus. | 5 |
+
+Keine neue Festlegung, nur Tests (Befund 2): der Test zur Junction hinter `\\?\C:\…` verlangt jetzt die Meldung „liegt hinter einem Symlink“, und ein neuer Test schreibt über `\\?\C:\…` in einen gewöhnlichen Ordner. Beide laufen nur unter Windows.
+
+Gegenprobe auf demselben Klon der BurgCloud: die JSON-Ausgabe ist Byte für Byte dieselbe wie mit dem Commit `e3cdb00`; `--check` meldet dieselben Befunde zu Pfaden und Bezeichnern.
+
+| Befehl | Ergebnis |
+|---|---|
+| `claude plugin validate .` | bestanden; dieselben 3 Typhinweise in `hooks/register.tsx` wie auf `main`, 1 Hinweis zum fehlenden Icon |
+| `claude plugin test .` | 27 bestanden, 0 fehlgeschlagen |
+| `node --test mapper/scripts/edges.test.mjs` | 103 bestanden, 0 fehlgeschlagen, 0 übersprungen (unter Windows) |
+
+Der Test zu N82 (INDEX im Ordner über dem Repo) scheitert an der Fassung des Commits `e3cdb00` und läuft auf jedem System.
+
 ---
 
 ## 12. Nicht Teil dieses Vertrags

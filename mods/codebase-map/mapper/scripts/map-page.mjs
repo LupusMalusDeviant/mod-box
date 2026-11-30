@@ -58,7 +58,7 @@ body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 syste
 .cm-band.cross { background: color-mix(in srgb, var(--cross-bg) 45%, transparent); border-color: var(--cross); }
 .cm-band.domain span { color: var(--domain); } .cm-band.contract span { color: var(--contract); } .cm-band.cross span { color: var(--cross); }
 .cm-node { position: absolute; text-align: left; border-radius: 22px; padding: 4px 10px 4px 28px; border: 1.5px solid var(--node-border); background: var(--panel); cursor: pointer; overflow: hidden; }
-.cm-node b { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cm-node b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-weight: 600; line-height: 1.2; overflow: hidden; overflow-wrap: anywhere; hyphens: auto; }
 .cm-node small { display: block; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cm-node::before, .cm-mark::before { content: ""; position: absolute; left: 10px; top: 50%; width: 10px; height: 10px; margin-top: -5px; border-radius: 50%; background: var(--domain); }
 .cm-node.domain { background: var(--domain-bg); border-color: var(--domain); }
@@ -204,8 +204,9 @@ function client() {
 
   // ---------- Anordnung: je Rolle ein Rahmen ----------
   const layout = width => {
-    // minW: so breit, dass ein Name von rund 22 Zeichen ungekürzt in den Knoten passt.
-    const pad = 14, gap = 16, nodeH = 46, gx = 12, gy = 12, top = 28, minW = 176
+    // minW: rund 22 Zeichen je Zeile. nodeH: Platz für einen Namen über zwei Zeilen und die Zeile darunter;
+    // ein längerer Name bricht um, statt gekürzt zu werden.
+    const pad = 14, gap = 16, nodeH = 62, gx = 12, gy = 12, top = 28, minW = 176
     const groups = ROLES.map(role => ({ role, list: features.filter(f => f.role === role) })).filter(g => g.list.length > 0)
     const isWide = width >= 760 && groups.length > 1
     const at = new Map(), bands = []
