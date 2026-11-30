@@ -6,7 +6,7 @@ import { fitRows } from '../mods/filetree/hooks/register'
 // the Codebase Map's own command.
 const PANE = { component: 'Pane', requestId: 'filetree', props: { bodyColumns: 100, placement: 'right', scroll: { bodyRows: 40 } } }
 // A small blueprint, read by the Codebase Map at session start as it would be from the repo.
-const FILES: Record<string, string> = {
+const BLUEPRINT: Record<string, string> = {
   '/w/docs/blueprints/INDEX.md': [
     '# Blueprint',
     '',
@@ -33,7 +33,7 @@ const settle = () => new Promise(done => (globalThis as any).setTimeout(done, 50
 const TOASTS: string[] = []
 const OPENED: string[] = []
 
-const boot = async ($: any, on: any, filled: string[] = []) => {
+const boot = async ($: any, on: any, filled: string[] = [], FILES: Record<string, string> = BLUEPRINT) => {
   mock.clock(on); mock.store(on)
   on('session.id', () => ({ value: 's' }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: 1, window: 200000, percent: 0 }, rateLimits: [] } }))
@@ -107,6 +107,59 @@ describe('File tree: Features tab', () => {
   })
 })
 
+// Since 0.5.0 the edges come from docs/blueprints/edges.json; the Mermaid block is only the fallback.
+describe('File tree: Features tab with edges.json', () => {
+  const INDEX = '/w/docs/blueprints/INDEX.md'
+  const EDGES = '/w/docs/blueprints/edges.json'
+  // the same blueprint, but the INDEX has no Mermaid block: the only place that knows "CLI uses Core" is the JSON
+  const bare = { ...BLUEPRINT, [INDEX]: BLUEPRINT[INDEX]!.slice(0, BLUEPRINT[INDEX]!.indexOf('```mermaid')) }
+  const edgesJson = JSON.stringify({
+    schema: 1,
+    generator: 'edges.mjs 0.5.0',
+    commit: null,
+    isDirty: false,
+    lang: 'en',
+    features: [
+      { slug: 'core', name: 'Core', summary: 'The engine.', role: 'domain', globs: ['src/core.ts'], fileCount: 1 },
+      { slug: 'cli', name: 'CLI', summary: 'The command line.', role: 'domain', globs: ['src/cli.ts'], fileCount: 1 },
+    ],
+    edges: [{ from: 'cli', to: 'core', kinds: ['type'], via: ['Engine'], proof: 'src/cli.ts:1' }],
+    unassigned: [],
+    doubled: [],
+  })
+  const usesCore = async ($: any) => {
+    const ui = await $.ui.mount({ plugin: 'mod-box', surface: 'terminal', ...PANE })
+    await ui.press({ key: 'tab-features' })
+    await ui.press({ key: 'fs-cli' })
+    const found = (await ui.find({ key: 'fd-core' })) !== undefined
+    await ui.unmount()
+    return found
+  }
+  const options = { options: { codebaseMap: true, filetree: true, language: 'en' } }
+
+  test('a dependency that only edges.json knows reaches the tab', options, async ($: any, on: any) => {
+    await boot($, on, [], { ...bare, [EDGES]: edgesJson })
+    expect(await usesCore($)).toBe(true)
+  })
+
+  test('without edges.json and without a Mermaid block there is no such dependency', options, async ($: any, on: any) => {
+    await boot($, on, [], bare)
+    expect(await usesCore($)).toBe(false)
+  })
+
+  test('an unreadable edges.json falls back to the Mermaid block instead of losing the edges', options, async ($: any, on: any) => {
+    await boot($, on, [], { ...BLUEPRINT, [EDGES]: '{ not json' })
+    expect(await usesCore($)).toBe(true)
+  })
+
+  test('an edges.json with a record outside the schema is not half used: the Mermaid block counts', options, async ($: any, on: any) => {
+    // JSON says "Core uses CLI" beside a broken record; the INDEX says "CLI uses Core"
+    const skewed = JSON.stringify({ ...JSON.parse(edgesJson), edges: [{ from: 'core', to: 'cli', kinds: ['type'], via: [], proof: 'x' }, { from: 'cli' }] })
+    await boot($, on, [], { ...BLUEPRINT, [EDGES]: skewed })
+    expect(await usesCore($)).toBe(true)
+  })
+})
+
 describe('Codebase Map command', () => {
   test('/codebase-map update <feature> prepares the prompt for that one feature', { options: { codebaseMap: true, language: 'en' } }, async ($: any, on: any) => {
     const filled: string[] = []
@@ -115,6 +168,22 @@ describe('Codebase Map command', () => {
     expect(filled.at(-1)).toMatch(/update the blueprint for the feature "Core"/)
     const r = await $.command.run({ command: 'codebase-map', args: 'update nothing-like-it' })
     expect(r.text).toMatch(/Usage/)
+  })
+
+  test('/codebase-map publish <feature> prepares the prompt for that one feature', { options: { codebaseMap: true, language: 'en' } }, async ($: any, on: any) => {
+    const filled: string[] = []
+    await boot($, on, filled)
+    await $.command.run({ command: 'codebase-map', args: 'publish cli' })
+    expect(filled.at(-1)).toMatch(/"CLI"/)
+    expect(filled.at(-1)).toMatch(/confluence/i)
+  })
+
+  test('/codebase-map share prepares the prompt that shares the map as an artifact', { options: { codebaseMap: true, language: 'en' } }, async ($: any, on: any) => {
+    const filled: string[] = []
+    await boot($, on, filled)
+    await $.command.run({ command: 'codebase-map', args: 'share' })
+    expect(filled.at(-1)).toMatch(/blueprint/i)
+    expect(filled.at(-1)).toMatch(/artifact/i)
   })
 })
 

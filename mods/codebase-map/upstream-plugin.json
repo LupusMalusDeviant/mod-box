@@ -1,7 +1,7 @@
 {
   "name": "codebase-map",
-  "version": "0.4.1",
-  "description": "Feature-level codebase blueprints with a live map inside Claude Code: on-demand mapper instructions with machine-checked edges, an interactive feature map with live highlighting, a freshness band, a CLAUDE.md pointer and an optional Confluence mirror.",
+  "version": "0.5.0",
+  "description": "Feature-level codebase blueprints with a live map inside Claude Code: on-demand mapper instructions with machine-checked edges, the edges as data (edges.json) and as a self-contained page (map.html), an interactive feature map with live highlighting, a freshness band, a CLAUDE.md pointer, an optional Confluence mirror and the map as an artifact.",
   "author": {
     "name": "Lupus Malus Deviant"
   },
