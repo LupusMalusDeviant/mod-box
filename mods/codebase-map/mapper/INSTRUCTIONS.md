@@ -6,12 +6,13 @@ The codebase-map mod points you to this file when a prompt mentions a blueprint.
 
 ## When these instructions apply
 
-Follow them when the user wants one of these four things:
+Follow them when the user wants one of these five things:
 
 - **Create** a blueprint: "erstelle einen Bauplan / Blueprint für diese Codebase", "create a blueprint", "build feature docs", "map the repo into docs/blueprints".
 - **Update** it: "aktualisiere den Blueprint", "update the blueprint", "update the blueprint for the feature X".
 - **Check freshness** without writing: "ist der Blueprint noch aktuell?", "is the blueprint still up to date?" (see the quick path below).
 - **Mirror it to Confluence**: "veröffentliche den Blueprint in Confluence", "publish the blueprint to Confluence" (Step 7).
+- **Share the map as an artifact**: "teile die Karte des Blueprints als Artefakt", "share the blueprint map as an artifact" (Step 8).
 
 ## When they do not apply
 
@@ -118,8 +119,9 @@ Feature dependencies are never written from memory. Agents rely on them to decid
 1. Write `docs/blueprints/INDEX.md` with the feature table and the `## Zuordnung` section from Step 3 first (see `references/index-template.md`); the rest of the index follows in Step 5.
 2. Run the script from this folder (no install, needs Node and git):
    ```bash
-   node "<mapper-dir>/scripts/edges.mjs" "<repo-root>" --lang de     # or --lang en
+   node "<mapper-dir>/scripts/edges.mjs" "<repo-root>" --lang de --html     # or --lang en
    ```
+   `--html` writes two files next to `INDEX.md`: `edges.json` (the edges as data: kind, via, evidence, role per feature; the `/codebase-map` pane reads it) and `map.html` (a self-contained page with the same data: clickable graph grouped by role, search, filter by kind of edge). Never write or edit either by hand; both are byte-identical for the same input, so they belong in the commit with the blueprint. `--write` alone writes only `edges.json`. `--no-mermaid` leaves the Mermaid block out of the printed section; keep the block unless the user asks otherwise, since GitHub renders it.
    It assigns every source file to a feature, reads declarations, interface implementations, type references and manifest references (`csproj` ProjectReference, `package.json` workspaces), and prints the `## Kanten (geprüft)` section: a table `Von | Nach | Art | via | Beleg` plus the Mermaid graph generated from it. Kinds: `Build` (manifest), `Typ` (uses a type declared in the other feature), `Laufzeit` (uses an interface the other feature implements, typically DI), `HTTP` (names a route string that matches a server route of the other feature: controller `[Route]`, `MapGet`, Express routers), `Querschnitt` (cross-cutting, table only).
 3. Read the HTML comments at the end of the output. Unassigned or doubly assigned files mean the globs are incomplete: fix the `## Zuordnung` and run again until only deliberate leftovers remain. Name deliberate leftovers (legacy code, generated files) in one sentence under the mapping table. The feature table and the mapping must use the same slugs; the script warns about mapping rows it cannot match. Do not edit the edge table by hand; if an edge looks wrong, fix the mapping or the roles.
    - Composition roots (`Program.cs`, `Startup.cs`, `*ServiceExtensions.cs`, `DependencyInjection/`) produce no edges by design: registering a service is not using it. The feature that owns them gets its edges from the build manifests.
@@ -162,7 +164,7 @@ The stamp is updated on **every** run, including incremental ones; otherwise the
 node "<mapper-dir>/scripts/edges.mjs" "<repo-root>" --lang de --check
 ```
 
-It lists paths under `## Dateien` that do not exist and backticked identifiers that occur nowhere in the code. Fix every finding in the blueprint (correct the name or path, or remove the claim) and run again until the check comment says `keine Befunde`, or the remaining findings are deliberate (environment variables, file names outside the repo). Re-run the edge extraction in incremental mode too: it is cheap, and the edge table must match the current code.
+It lists paths under `## Dateien` that do not exist and backticked identifiers that occur nowhere in the code. Fix every finding in the blueprint (correct the name or path, or remove the claim) and run again until the check comment says `keine Befunde`, or the remaining findings are deliberate (environment variables, file names outside the repo). Re-run the edge extraction in incremental mode too: it is cheap, and the edge table must match the current code. The check also reports an `edges.json` that is missing or no longer matches what the script computes; run the script with `--html` again after any change to the feature table or the mapping.
 
 ### Step 6: Summary
 
@@ -179,6 +181,20 @@ Do not repeat the content; the user can read the files.
 A user decision, never automatic. After the summary ask via `AskUserQuestion` whether to mirror the blueprint into Confluence ("Not now" first, "Publish to Confluence"). Skip the question when the user already said so in the prompt, and ask "Also update Confluence?" instead when `INDEX.md` already carries `publish: true`. Start here directly when the user only asks to publish an existing blueprint.
 
 On yes, read `references/confluence-publishing.md` and follow it. The backend is the Atlassian MCP (no install): settle space and parent page, run the blocking privacy and secrets check, show the create/update/skip plan and get confirmation, then write the index page first and the features under it, keeping the page ids in the files. A publishing CLI your team uses is an alternative only when the user asks for it. Never rewrite the `./<slug>.md` links in the source files, and never let a tool do it: the incremental mode and the codebase-map mod depend on them.
+
+### Step 8 (optional): Share the map as an artifact
+
+Only when the user asks for it ("share the blueprint map as an artifact", "teile die Karte des Blueprints als Artefakt", `/codebase-map share`), never automatic, and only where this session has a tool that publishes an artifact page. Without one, say so and point to `docs/blueprints/map.html`.
+
+1. Produce the page first, in the form an artifact needs, without the document frame, and save it to a temporary file outside the repo:
+   ```bash
+   node "<mapper-dir>/scripts/edges.mjs" "<repo-root>" --lang de --fragment > "<temp-dir>/codebase-map.html"
+   ```
+   `--fragment` prints to stdout and writes nothing into the repo. A non-zero exit or an empty file stops the run. Do not publish `map.html` itself: it carries its own `<html>` frame, which an artifact adds on its own.
+2. Read that temporary file and run the same blocking privacy and secrets check as for Confluence (`references/confluence-publishing.md`) over **its** content, above all the data block `<script type="application/json" id="cm-data">`: feature names, summaries, identifiers, routes and file paths. Check this file and nothing in its place: `--fragment` extracts from the working tree as it is now, so a stored `edges.json` or `map.html` may hold other data than the page that goes out. Any hit stops the run and the temporary file is deleted.
+3. Publish exactly the file that was checked, unchanged, as a private artifact and give the user the link. Never run `--fragment` again between the check and the publish; a new run needs a new check. Republish to the same artifact on later runs instead of creating a new one.
+
+The published page has no link back to the feature files and no live highlighting; it is the map only.
 
 ## Logging
 
@@ -210,6 +226,7 @@ A folder `docs/blueprints/` in the repo root containing:
 
 - `INDEX.md`: overview, path mapping, machine-checked edge table and graph, commit stamp
 - `<feature-slug>.md`: one file per feature (in the output language, Mermaid where useful)
+- `edges.json` and `map.html`: written by `scripts/edges.mjs --html`, the edges as data and as a self-contained page
 
 All source files remain unchanged.
 
@@ -218,7 +235,7 @@ All source files remain unchanged.
 This folder ships inside the codebase-map mod, which also:
 
 - keeps a block between `<!-- codebase-map:start -->` and `<!-- codebase-map:end -->` in the repo's `CLAUDE.md` that tells agents to read `docs/blueprints/INDEX.md` first. Do not write or edit that block yourself; the mod maintains it as soon as `INDEX.md` exists. With the mod option `claudeMd=off` it never writes the block and removes an existing one at the next session start. Outside that block, never touch `CLAUDE.md`.
-- reads `INDEX.md` and the feature files to draw the `/codebase-map` pane and the freshness band above the prompt. It parses the feature table rows (`| Name | summary | [slug.md](./slug.md) |`), the globs under `## Zuordnung`, the Mermaid `graph` edges (`-->` and `-.->`), the `### Intern` links and the backticked paths under `## Dateien`, so keep the templates' structure.
+- reads `INDEX.md` and the feature files to draw the `/codebase-map` pane and the freshness band above the prompt. It parses the feature table rows (`| Name | summary | [slug.md](./slug.md) |`), the globs under `## Zuordnung`, the edges from `edges.json` (in a blueprint without that file: the Mermaid `graph` edges, `-->` and `-.->`), the `### Intern` links and the backticked paths under `## Dateien`, so keep the templates' structure.
 
 If a `CLAUDE.md` exists in the repo (for example created with `/init`), also link it in `INDEX.md` under related docs.
 
@@ -229,7 +246,7 @@ If a `CLAUDE.md` exists in the repo (for example created with `/init`), also lin
 - `references/mermaid-snippets.md`: Mermaid patterns. Read only when diagrams are needed.
 - `references/heuristics.md`: heuristics for feature detection and dependency mapping. Only for unclear repo structures.
 - `references/confluence-publishing.md`: the optional Confluence level (Step 7). Read only when the user chose to publish.
-- `scripts/edges.mjs`: edge extraction and blueprint check (Step 4.0 and the verification run in Step 5). Run it, do not read it.
+- `scripts/edges.mjs`: edge extraction and blueprint check (Step 4.0 and the verification run in Step 5), `edges.json`, `map.html` and the artifact form (Step 8). Run it, do not read it. `scripts/map-page.mjs` is the page it writes, `scripts/write-outputs.mjs` how it writes and `scripts/edges-schema.mjs` the schema `--check` holds `edges.json` to; do not read or run them.
 
 ## Do not
 

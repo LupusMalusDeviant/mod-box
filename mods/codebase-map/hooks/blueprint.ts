@@ -1,7 +1,9 @@
-import type { MapData, MapFeature } from '../types'
+import type { EdgeKind, EdgesFile, FeatureRole, MapData, MapEdge, MapFeature } from '../types'
 
 export const BLUEPRINT_DIR = 'docs/blueprints'
 export const INDEX_PATH = `${BLUEPRINT_DIR}/INDEX.md`
+export const EDGES_PATH = `${BLUEPRINT_DIR}/edges.json`
+export const PAGE_PATH = `${BLUEPRINT_DIR}/map.html`
 
 // Eigene Ausgaben und der CLAUDE.md-Verweis zählen nicht als Code-Änderung.
 export const CODE_ONLY = [
@@ -31,8 +33,9 @@ const section = (text: string, heading: RegExp): string => {
 const norm = (name: string) => name.toLowerCase().replace(/[^a-z0-9äöüß]+/g, '')
 
 // Feature-Zeilen der INDEX-Tabelle: | Name | Kurzbeschreibung | [slug.md](./slug.md) |
+// Auch eingerückt: edges.mjs liest solche Zeilen, und das Pane muss dieselben Features sehen.
 export const parseIndexRows = (index: string) =>
-  [...index.matchAll(/^\|\s*([^|\n]+?)\s*\|\s*([^|\n]*?)\s*\|[^|\n]*\]\(\.\/([^)\s]+?)\.md\)[^|\n]*\|/gm)]
+  [...index.matchAll(/^[ \t]*\|\s*([^|\n]+?)\s*\|\s*([^|\n]*?)\s*\|[^|\n]*\]\(\.\/([^)\s]+?)\.md\)[^|\n]*\|/gm)]
     .map(([, name = '', summary = '', slug = '']) => ({ name, summary, slug }))
     .filter(row => row.slug !== '')
 
@@ -123,20 +126,109 @@ export const parseConfluence = (index: string) => ({
   pageId: PAGE_ID.exec(index)?.[1] ?? null,
 })
 
-export const buildMap = (index: string, features: Record<string, string>): MapData => {
+const KINDS: EdgeKind[] = ['build', 'type', 'runtime', 'http', 'cross']
+const ROLES: FeatureRole[] = ['domain', 'contract', 'cross']
+
+// Die Grenzen des Schemas: so viel schreibt edges.mjs höchstens.
+const MAX_VIA = 5
+const MAX_LISTED = 200
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+const isTexts = (value: unknown): value is string[] => Array.isArray(value) && value.every(one => typeof one === 'string')
+
+// edges.json lesen; null bei allem, was nicht genau Schema 1 ist. Ein einziger schiefer Eintrag macht die ganze
+// Datei ungültig: stillschweigend ausgelassene Kanten sähen aus wie "keine Abhängigkeit", und darauf verlässt
+// sich, wer wissen will, was eine Änderung nicht berührt.
+export const parseEdgesFile = (text: string | null | undefined): Pick<EdgesFile, 'commit' | 'features' | 'edges'> | null => {
+  if (text === null || text === undefined) return null
+  let file: unknown
+  try {
+    file = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (!isRecord(file) || file.schema !== 1 || !Array.isArray(file.edges) || !Array.isArray(file.features)) return null
+  if (file.commit !== null && typeof file.commit !== 'string') return null
+  // Auch der Kopf muss stimmen: eine Datei, der Felder fehlen, stammt nicht von edges.mjs oder ist abgeschnitten.
+  if (typeof file.generator !== 'string' || typeof file.isDirty !== 'boolean' || (file.lang !== 'de' && file.lang !== 'en')) return null
+  if (!isTexts(file.unassigned) || !isTexts(file.doubled) || file.unassigned.length > MAX_LISTED || file.doubled.length > MAX_LISTED) return null
+  const features: EdgesFile['features'] = []
+  for (const f of file.features as unknown[]) {
+    const role = isRecord(f) ? ROLES.find(one => one === f.role) : undefined
+    if (!isRecord(f) || typeof f.slug !== 'string' || f.slug === '' || typeof f.name !== 'string' || typeof f.summary !== 'string') return null
+    if (role === undefined || !isTexts(f.globs) || !Number.isInteger(f.fileCount) || (f.fileCount as number) < 0) return null
+    features.push({ slug: f.slug, name: f.name, summary: f.summary, role, globs: f.globs, fileCount: f.fileCount as number })
+  }
+  const edges: EdgesFile['edges'] = []
+  for (const e of file.edges as unknown[]) {
+    if (!isRecord(e) || typeof e.from !== 'string' || typeof e.to !== 'string' || typeof e.proof !== 'string') return null
+    if (!isTexts(e.kinds) || e.kinds.length === 0 || !isTexts(e.via) || e.via.length > MAX_VIA) return null
+    const kinds = KINDS.filter(kind => (e.kinds as string[]).includes(kind))
+    // Eine unbekannte oder doppelt genannte Art ist ein Schemafehler, keine Kante ohne Art.
+    if (kinds.length !== e.kinds.length) return null
+    edges.push({ from: e.from, to: e.to, kinds, via: e.via, proof: e.proof })
+  }
+  return { commit: file.commit === null ? null : file.commit.toLowerCase(), features, edges }
+}
+
+// Text als Markdown-Code, den kein Inhalt verlassen kann: der Zaun ist länger als jede Backtick-Folge im Text.
+// Ein leerer Text ergibt nichts: zwei nackte Zäune hintereinander würden sich mit dem Zaun des nächsten
+// Abschnitts paaren und dessen Inhalt freilegen.
+export const codeSpan = (text: string): string => {
+  const flat = text.replace(/[\r\n]+/g, ' ')
+  if (flat.trim() === '') return ''
+  const longest = Math.max(0, ...[...flat.matchAll(/`+/g)].map(([run]) => run.length))
+  const fence = '`'.repeat(longest + 1)
+  return longest === 0 ? `${fence}${flat}${fence}` : `${fence} ${flat} ${fence}`
+}
+
+// Mehrere Texte als Code, durch Komma getrennt; leere fallen heraus.
+export const codeSpans = (texts: readonly string[]): string =>
+  texts
+    .map(codeSpan)
+    .filter(span => span !== '')
+    .join(', ')
+
+// Reine Querschnitt-Kanten stehen nur im Detail, nicht in der Zeichnung.
+export const isDrawn = (edge: MapEdge) => edge.kinds.length === 0 || edge.kinds.some(kind => kind !== 'cross')
+
+// Kanten aus edges.json, wenn die Datei lesbar ist; sonst aus dem Mermaid-Block im INDEX (ältere Blueprints).
+export const buildMap = (index: string, features: Record<string, string>, edgesText: string | null = null): MapData => {
   const rows = parseIndexRows(index)
-  const edges = parseIndexEdges(index, rows)
   const known = new Set(rows.map(row => row.slug))
-  const globs = parseIndexGlobs(index)
-  const list: MapFeature[] = rows.map(row => {
-    const text = features[row.slug] ?? ''
-    const deps = new Set([
-      ...edges.filter(([from]) => from === row.slug).map(([, to]) => to),
-      ...parseFeatureDeps(text).filter(slug => known.has(slug) && slug !== row.slug),
-    ])
-    return { ...row, files: parseFeatureFiles(text), deps: [...deps], globs: globs.get(row.slug) ?? [] }
-  })
-  return { features: list, confluence: parseConfluence(index) }
+  const file = parseEdgesFile(edgesText)
+  const edges: MapEdge[] =
+    file !== null
+      ? file.edges
+          .filter(e => known.has(e.from) && known.has(e.to) && e.from !== e.to)
+          .map(e => ({ ...e, proof: e.proof === '' ? null : e.proof, isVerified: true }))
+      : parseIndexEdges(index, rows).map(([from, to]) => ({ from, to, kinds: [], via: [], proof: null, isVerified: false }))
+  // Nur gezeichnete Kanten verdrängen einen Link: neben einer reinen Querschnitt-Kante bleibt er stehen,
+  // sonst verlöre das Feature eine Abhängigkeit, die die Karte bisher gezeigt hat.
+  const has = new Set(edges.filter(isDrawn).map(e => `${e.from}>${e.to}`))
+  // Links im Abschnitt "Intern" der Feature-Dateien zählen weiter, als unbelegte Kante.
+  for (const row of rows) {
+    for (const to of parseFeatureDeps(features[row.slug] ?? '')) {
+      if (!known.has(to) || to === row.slug || has.has(`${row.slug}>${to}`)) continue
+      has.add(`${row.slug}>${to}`)
+      edges.push({ from: row.slug, to, kinds: [], via: [], proof: null, isVerified: false })
+    }
+  }
+  const indexGlobs = parseIndexGlobs(index)
+  const fromFile = new Map((file?.features ?? []).map(f => [f.slug, f]))
+  const list: MapFeature[] = rows.map(row => ({
+    ...row,
+    files: parseFeatureFiles(features[row.slug] ?? ''),
+    deps: [...new Set(edges.filter(e => e.from === row.slug && isDrawn(e)).map(e => e.to))],
+    globs: fromFile.get(row.slug)?.globs ?? indexGlobs.get(row.slug) ?? [],
+    role: fromFile.get(row.slug)?.role ?? 'domain',
+  }))
+  const stamp = parseStamp(index)
+  const note =
+    file === null
+      ? edgesText === null ? null : 'unreadable'
+      : file.commit !== null && stamp !== null && !file.commit.startsWith(stamp) ? 'other-stand' : null
+  return { features: list, edges, source: file === null ? 'mermaid' : 'json', note, hasPage: false, confluence: parseConfluence(index) }
 }
 
 const slash = (path: string) => path.replace(/\\/g, '/')

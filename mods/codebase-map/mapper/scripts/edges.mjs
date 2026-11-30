@@ -1,10 +1,16 @@
 #!/usr/bin/env node
 // Ermittelt die Feature-Kanten eines Repos maschinell und prüft die Blueprint-Dateien gegen den Code.
-// Aufruf:  node edges.mjs <repo> [--index docs/blueprints/INDEX.md] [--check] [--json]
+// Aufruf:  node edges.mjs <repo> [--index docs/blueprints/INDEX.md] [--check] [--json] [--write] [--no-mermaid]
 // Ohne Abhängigkeiten; braucht nur Node und git.
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { join, relative, resolve, sep } from 'node:path'
+
+import { schemaError } from './edges-schema.mjs'
+import { MAX_EDGES, MAX_FEATURES, renderPage } from './map-page.mjs'
+import { writeOutputs } from './write-outputs.mjs'
+
+const GENERATOR = 'edges.mjs 0.5.0'
 
 const args = process.argv.slice(2)
 const flag = name => args.includes(name)
@@ -13,11 +19,16 @@ const option = (name, fallback) => {
   return at >= 0 && args[at + 1] ? args[at + 1] : fallback
 }
 if (flag('--help') || flag('-h')) {
-  console.log(`node edges.mjs <repo> [--lang de|en] [--check] [--json] [--index <pfad>]
+  console.log(`node edges.mjs <repo> [--lang de|en] [--check] [--json] [--index <pfad>] [--write] [--html] [--fragment] [--no-mermaid]
 
 Liest docs/blueprints/INDEX.md (Feature-Tabelle und Abschnitt "## Zuordnung" mit Pfad-Globs),
 ordnet jede Quelldatei einem Feature zu und gibt den Abschnitt "## Kanten (geprüft)" aus.
---check prüft zusätzlich Pfade und Bezeichner in den Feature-Dateien gegen den Code.`)
+--check prüft zusätzlich Pfade und Bezeichner in den Feature-Dateien gegen den Code
+        und ob edges.json zum errechneten Stand passt.
+--write schreibt die Kanten als edges.json neben INDEX.md (Quelle für die Karte).
+--html schreibt zusätzlich map.html, die eigenständige Karte (schaltet --write ein).
+--fragment gibt die Karte ohne Dokumentgerüst auf stdout aus (für ein Artefakt), schreibt nichts.
+--no-mermaid lässt den Mermaid-Block im Abschnitt weg.`)
   process.exit(0)
 }
 const repo = args.find((a, i) => !a.startsWith('--') && !['--index', '--lang'].includes(args[i - 1] ?? '')) ?? '.'
@@ -46,11 +57,39 @@ const sectionOf = (text, heading) => {
   const end = rest.search(/^#{1,2} /m)
   return end < 0 ? rest : rest.slice(0, end)
 }
-// Feature-Tabelle aus "## Features" (sonst aus dem ganzen INDEX), je Slug nur einmal.
-const featureText = sectionOf(index, /^## Features\b/m) || index
+// Feature-Tabelle aus "## Features", je Slug nur einmal. Nur ein INDEX ganz ohne diese Überschrift (ältere
+// Blueprints) wird als Ganzes durchsucht: ein leerer Abschnitt darf keine Tabelle weiter unten zur Feature-Liste machen.
+const featureText = /^## Features\b/m.test(index) ? sectionOf(index, /^## Features\b/m) : index
+// Ein Slug ist ein Dateiname ohne Endung: kein Pfad, kein "..". Er wird zu einem Pfad im Blueprint-Ordner.
+const SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+const hasFeatureSection = /^## Features\b/m.test(index)
 const features = []
-for (const [, name, , slug] of featureText.matchAll(/^\|\s*([^|\n]+?)\s*\|\s*([^|\n]*?)\s*\|[^|\n]*\]\(\.\/([^)\s]+?)\.md\)[^|\n]*\|/gm)) {
-  if (!features.some(f => f.slug === slug)) features.push({ name: name.trim(), slug })
+// Zeile für Zeile: erst die Zeile der Tabelle erkennen (Name, Kurzbeschreibung, Link in der dritten Spalte),
+// dann den Slug prüfen. Ein Muster, das nur gültige Slugs fängt, liesse eine Zeile mit kaputtem Link still aus.
+// Eine Tabellenzeile ist jede Zeile, die nach Leerraum mit "|" beginnt, auch eine eingerückte.
+const featureLines = featureText.split('\n').map(line => line.trim())
+const isRule = line => /^\|[\s:|-]*-[\s:|-]*$/.test(line ?? '')
+for (let i = 0; i < featureLines.length; i++) {
+  const line = featureLines[i]
+  // Kopfzeile (die Zeile über der Trennlinie) und Trennlinie sind keine Features.
+  if (!line.startsWith('|') || isRule(line) || isRule(featureLines[i + 1])) continue
+  // Zellen zwischen den Strichen; verlangt sind ein Name, die Zelle der Kurzbeschreibung (sie darf leer sein,
+  // wie bisher) und eine dritte Zelle, die mit "|" endet.
+  const cells = line.split('|').slice(1)
+  const row = cells.length >= 4 && cells[0].trim() !== '' ? cells : null
+  // Ein ganzer Markdown-Link: [Text](Ziel). Nur ein Ziel "./<slug>.md" ist ein Feature.
+  const target = row === null ? undefined : /\[[^\]]*\]\(([^)]*)\)/.exec(row[2])?.[1]
+  // Das Ziel genau so, wie es dasteht, ohne Leerzeichen wegzunehmen: das Pane liest "( ./b.md )" nicht als
+  // Feature, also darf es hier auch keines werden.
+  const slug = target === undefined ? undefined : /^\.\/(.*)\.md$/.exec(target)?.[1]
+  if (slug === undefined) {
+    // Im Abschnitt "## Features" ist jede Tabellenzeile ein Feature und braucht ihren Link.
+    // Ohne den Abschnitt wird der ganze INDEX durchsucht; dort gehören andere Zeilen zu anderen Tabellen.
+    if (hasFeatureSection) fail(`Ungültiger Link in der Feature-Tabelle, erwartet wird "[…](./<slug>.md)" in der dritten Spalte: ${line}`)
+    continue
+  }
+  if (!SLUG.test(slug) || slug.includes('..')) fail(`Ungültiger Feature-Slug im INDEX: "${slug}". Erlaubt sind Buchstaben, Ziffern, Punkt, Unterstrich und Bindestrich, ohne Pfad.`)
+  if (!features.some(f => f.slug === slug)) features.push({ name: row[0].trim(), summary: row[1].trim(), slug })
 }
 const bySlug = new Map(features.map(f => [f.slug, f]))
 
@@ -90,7 +129,36 @@ function fail(message) {
 
 // ---------- Dateien zuordnen ----------
 const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
-const tracked = git('ls-files', '--cached', '--others', '--exclude-standard').split('\n').filter(Boolean)
+// -z: Namen roh und durch NUL getrennt, sonst setzt git Namen mit Umlauten in Anführungszeichen.
+// Nur gewöhnliche Dateien: ein Symlink könnte auf etwas ausserhalb des Repos zeigen.
+const isPlainAt = full => { try { return lstatSync(full).isFile() } catch { return false } }
+// Der erste Teil eines Pfads im Repo, der ein Symlink ist, sonst null. Ordner werden je Lauf nur einmal befragt.
+// withLast: auch den letzten Teil prüfen (für einen Ordner); sonst nur die Ordner über der Datei.
+const linkSeen = new Map()
+const isLink = rel => {
+  if (!linkSeen.has(rel)) {
+    let is = false
+    try { is = lstatSync(join(repo, rel)).isSymbolicLink() } catch {}
+    linkSeen.set(rel, is)
+  }
+  return linkSeen.get(rel)
+}
+function linkedPart(rel, withLast = false) {
+  const parts = rel.split('/').filter(Boolean)
+  for (let i = 1; i <= parts.length - (withLast ? 0 : 1); i++) {
+    const upTo = parts.slice(0, i).join('/')
+    if (isLink(upTo)) return upTo
+  }
+  return null
+}
+const isPlainFile = path => linkedPart(path) === null && isPlainAt(join(repo, path))
+// Sortiert nach Zeichencode und ohne Doppelte: git nennt unverfolgte Dateien vor den verfolgten, und welcher Beleg
+// für eine Kante zuerst gefunden wird, darf nicht davon abhängen, ob eine Datei schon im Index steht.
+const listed = [...new Set(git('ls-files', '-z', '--cached', '--others', '--exclude-standard').split('\0').filter(Boolean))]
+  .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+const tracked = listed.filter(isPlainFile)
+const linked = listed.filter(p => linkedPart(p, true) !== null)
+if (linked.length) warnings.push(`${linked.length} Symlink(s) übergangen (z. B. ${linked[0]}): gelesen werden nur gewöhnliche Dateien im Repo.`)
 const sources = tracked.filter(p => SOURCE.test(p) && !TEST.test(p) && !SKIP.test(p))
 const owner = new Map()
 const unassigned = []
@@ -276,36 +344,160 @@ if (routes.length) {
 }
 
 // ---------- Ausgabe ----------
-const ORDER = ['Build', 'Typ', 'Laufzeit', 'HTTP', 'Querschnitt']
+const byCode = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+// stdout ganz abgeben, bevor der Prozess endet: an einer langsamen Pipe ginge sonst der Rest verloren.
+const emit = text => new Promise((done, failed) => process.stdout.write(text, error => (error ? failed(error) : done())))
+const ORDER =['Build', 'Typ', 'Laufzeit', 'HTTP', 'Querschnitt']
 const rows = [...edges.values()]
   .map(e => ({ ...e, kinds: ORDER.filter(k => e.kinds.has(k)), via: [...e.via].slice(0, 5) }))
-  .sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to))
+  // Nach Zeichenwert, nicht nach Sprache des Systems: sonst ordnet ein schwedischer Rechner "ä" anders als ein englischer.
+  .sort((a, b) => byCode(a.from, b.from) || byCode(a.to, b.to))
 const nodeId = slug => slug.replace(/[^A-Za-z0-9]/g, '_')
 
+const EN = option('--lang', 'de') === 'en'
+
+// ---------- edges.json: die Quelle für die Karte ----------
+// Sprachneutrale Schlüssel, feste Reihenfolge, kein Zeitstempel: gleiche Eingabe ergibt gleiche Bytes.
+const KIND_KEY = { Build: 'build', Typ: 'type', Laufzeit: 'runtime', HTTP: 'http', Querschnitt: 'cross' }
+const edgesPath = join(blueprintDir, 'edges.json')
+const gitOrNull = (...a) => { try { return git(...a).trim() } catch { return null } }
+const fileCount = new Map()
+for (const slug of owner.values()) fileCount.set(slug, (fileCount.get(slug) ?? 0) + 1)
+const known = rows.filter(e => bySlug.has(e.from) && bySlug.has(e.to))
+for (const e of rows) if (!known.includes(e)) warnings.push(`Kante ${e.from} > ${e.to} nennt ein unbekanntes Feature; nicht geschrieben.`)
+// Geänderte oder neue Quelldateien: -z liefert rohe Namen, --untracked-files=all auch die Dateien in einem
+// neuen Ordner (sonst nur den Ordner). Nach einer Umbenennung folgt der alte Name als eigener Eintrag.
+const dirtySources = () => {
+  // Roh, ohne trim: die ersten zwei Zeichen jedes Eintrags sind der Zustand, und der kann mit einem Leerzeichen beginnen.
+  let out = null
+  try { out = git('status', '--porcelain', '-z', '--untracked-files=all') } catch {}
+  if (out === null) {
+    warnings.push('git status ist fehlgeschlagen; isDirty steht vorsichtshalber auf true.')
+    return true
+  }
+  const entries = out.split('\0')
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]
+    if (entry.length < 4) continue
+    if (SOURCE.test(entry.slice(3))) return true
+    if (/[RC]/.test(entry.slice(0, 2))) { if (SOURCE.test(entries[i + 1] ?? '')) return true; i++ }
+  }
+  return false
+}
+const edgesFile = {
+  schema: 1,
+  generator: GENERATOR,
+  commit: gitOrNull('rev-parse', 'HEAD'),
+  isDirty: dirtySources(),
+  lang: EN ? 'en' : 'de',
+  features: features.map(f => ({
+    slug: f.slug,
+    name: f.name,
+    summary: f.summary,
+    role: role.get(f.slug) ?? 'domain',
+    globs: globs.filter(g => g.slug === f.slug).map(g => g.glob).sort(),
+    fileCount: fileCount.get(f.slug) ?? 0,
+  })),
+  edges: known.map(e => ({ from: e.from, to: e.to, kinds: e.kinds.map(k => KIND_KEY[k]), via: e.via, proof: e.proof })),
+  unassigned: [...unassigned].sort().slice(0, 200),
+  doubled: [...doubled].sort().slice(0, 200),
+}
+const edgesText = `${JSON.stringify(edgesFile, null, 2)}\n`
+// Stand und Arbeitsverzeichnis ändern sich mit jedem Commit; verglichen wird nur, was errechnet ist.
+const computedPart = text => { try { const { commit, isDirty, ...rest } = JSON.parse(text); return JSON.stringify(rest) } catch { return null } }
+const pagePath = join(blueprintDir, 'map.html')
+// Alle Ausgaben eines Laufs: erst jede vollständig in eine eigene, neu angelegte Nachbardatei, dann alle umbenennen.
+// - Der Name der Nachbardatei ist zufällig und sie wird exklusiv angelegt ("wx"): ein vorbereiteter Symlink
+//   unter einem festen Namen kann den Schreibzugriff so nicht auf eine Quelldatei umlenken.
+// - Scheitert eine Nachbardatei, ist noch kein Ziel ersetzt: edges.json und map.html bleiben vom selben Lauf.
+const writeAll = outputs => {
+  if (outputs.length === 0) return
+  // Geschrieben wird nur in einen Ordner, der wirklich im Repo liegt (auch nach Auflösen von Symlinks).
+  const inside = (() => {
+    try {
+      const root = realpathSync(resolve(repo)), dir = realpathSync(blueprintDir)
+      return dir === root || dir.startsWith(root + sep)
+    } catch { return false }
+  })()
+  if (!inside) fail(`Der Blueprint-Ordner liegt nicht im Repo: ${blueprintDir}. Nichts geschrieben.`)
+  // Auch kein Symlink auf dem Weg dorthin: er könnte auf einen anderen Ordner des Repos zeigen,
+  // und map.html landete dann auf einer gleichnamigen Datei der Anwendung.
+  const below = relative(resolve(repo), blueprintDir)
+  if (linkedPart(below.split(sep).join('/'), true) !== null) fail(`Der Blueprint-Ordner liegt hinter einem Symlink: ${blueprintDir}. Nichts geschrieben.`)
+  for (const [path] of outputs) {
+    let isDir = false, isLinked = false
+    try { const stat = lstatSync(path); isDir = stat.isDirectory(); isLinked = stat.isSymbolicLink() } catch {}
+    if (isDir) fail(`Ziel ist ein Ordner, keine Datei: ${path}. Nichts geschrieben.`)
+    // Auch ein Symlink ins Leere: ersetzt würde der Link selbst, und zurücksetzen liesse er sich nicht.
+    if (isLinked) fail(`Ziel ist ein Symlink, keine Datei: ${path}. Nichts geschrieben.`)
+  }
+  try {
+    const left = writeOutputs(outputs)
+    if (left.length) warnings.push(`Geschrieben, aber nicht aufgeräumt (bitte löschen): ${left.join(', ')}`)
+  } catch (error) {
+    console.error(`Schreiben fehlgeschlagen: ${error.message}`)
+    process.exit(1)
+  }
+}
+// --fragment: die Karte ohne Dokumentgerüst auf stdout (für ein Artefakt); schreibt nichts.
+if (flag('--fragment')) {
+  await emit(renderPage(edgesFile, { fragment: true }))
+  process.exit(0)
+}
+// --html schreibt map.html daneben und schaltet --write ein: beide Dateien sind immer vom selben Lauf.
+const pageText = renderPage(edgesFile)
+if (flag('--html') && (features.length > MAX_FEATURES || known.length > MAX_EDGES)) {
+  warnings.push(`map.html ohne Graph: ${features.length} Features und ${known.length} Kanten liegen über der Grenze (${MAX_FEATURES} / ${MAX_EDGES}).`)
+}
+writeAll([
+  ...(flag('--write') || flag('--html') ? [[edgesPath, edgesText]] : []),
+  ...(flag('--html') ? [[pagePath, pageText]] : []),
+])
+
 const check = flag('--check') ? checkBlueprints() : null
+if (check) {
+  const current = existsSync(edgesPath) && isPlainAt(edgesPath) ? readFileSync(edgesPath, 'utf8') : null
+  // Erst das Schema, dann der Stand: commit und isDirty bleiben beim Vergleich aussen vor, müssen aber da sein
+  // und den richtigen Typ haben, sonst weist das Pane die Datei ab und --check hätte sie durchgewinkt.
+  let wrong = null
+  if (current !== null) { try { wrong = schemaError(JSON.parse(current)) } catch { wrong = 'kein JSON' } }
+  if (current === null) check.push('edges.json fehlt (edges.mjs --write)')
+  else if (wrong !== null) check.push(`edges.json entspricht nicht Schema 1: ${wrong} (edges.mjs --write)`)
+  else if (computedPart(current) !== computedPart(edgesText)) check.push('edges.json passt nicht zum errechneten Stand (edges.mjs --write)')
+  // Eine Karte, die nicht aus der vorliegenden edges.json stammt, sähe gültig aus und zeigte Altes.
+  if (current !== null && existsSync(pagePath)) {
+    let fromCurrent = null
+    try { fromCurrent = renderPage(JSON.parse(current)) } catch {}
+    if (!isPlainAt(pagePath) || fromCurrent === null || readFileSync(pagePath, 'utf8') !== fromCurrent) check.push('map.html passt nicht zu edges.json (edges.mjs --html)')
+  }
+}
 if (flag('--json')) {
-  console.log(JSON.stringify({ sources: sources.length, assigned: owner.size, unassigned, doubled, edges: rows, check }, null, 1))
+  // stdout bleibt reines JSON in der alten Form; die Warnungen gehen wie im anderen Zweig auf stderr,
+  // sonst bliebe etwa eine nicht aufgeräumte Hilfsdatei ungenannt.
+  for (const w of warnings) console.error(w)
+  await emit(`${JSON.stringify({ sources: sources.length, assigned: owner.size, unassigned, doubled, edges: rows, check }, null, 1)}\n`)
   process.exit(0)
 }
 
 const out = []
 out.push(`<!-- edges.mjs: ${sources.length} Quelldateien, ${owner.size} zugeordnet, ${unassigned.length} ohne Feature, ${doubled.length} doppelt -->`)
-const EN = option('--lang', 'de') === 'en'
-const KIND_EN = { Build: 'Build', Typ: 'Type', Laufzeit: 'Runtime', HTTP: 'HTTP', Querschnitt: 'Cross-cutting' }
+const KIND_EN ={ Build: 'Build', Typ: 'Type', Laufzeit: 'Runtime', HTTP: 'HTTP', Querschnitt: 'Cross-cutting' }
 out.push('', EN ? '## Edges (verified)' : '## Kanten (geprüft)', '')
 out.push(EN ? '| From | To | Kind | via | Evidence |' : '| Von | Nach | Art | via | Beleg |', '|-----|------|-----|-----|-------|')
 for (const e of rows) {
   const kinds = e.kinds.map(k => (EN ? KIND_EN[k] : k)).join(', ')
   out.push(`| [${bySlug.get(e.from)?.name ?? e.from}](./${e.from}.md) | [${bySlug.get(e.to)?.name ?? e.to}](./${e.to}.md) | ${kinds} | ${e.via.map(v => `\`${v}\``).join(', ')} | \`${e.proof}\` |`)
 }
-out.push('', '```mermaid', 'graph LR')
-for (const f of features) out.push(`    ${nodeId(f.slug)}["${f.name.replace(/["[\]]/g, '')}"]`)
-for (const e of rows) {
-  const drawn = e.kinds.filter(k => k !== 'Querschnitt')
-  if (drawn.length === 0) continue
-  out.push(`    ${nodeId(e.from)} ${drawn.every(k => k === 'Laufzeit' || k === 'HTTP') ? '-.->' : '-->'} ${nodeId(e.to)}`)
+if (!flag('--no-mermaid')) {
+  out.push('', '```mermaid', 'graph LR')
+  for (const f of features) out.push(`    ${nodeId(f.slug)}["${f.name.replace(/["[\]]/g, '')}"]`)
+  for (const e of rows) {
+    const drawn = e.kinds.filter(k => k !== 'Querschnitt')
+    if (drawn.length === 0) continue
+    out.push(`    ${nodeId(e.from)} ${drawn.every(k => k === 'Laufzeit' || k === 'HTTP') ? '-.->' : '-->'} ${nodeId(e.to)}`)
+  }
+  out.push('```')
 }
-out.push('```')
 out.push('', EN
   ? 'Arrow = "uses". Solid: build or type edge; dashed: runtime only, through an interface (DI) or an HTTP endpoint. An HTTP edge means the source names a route of the target; whether that code path is reached, and whether the exact sub-route exists, needs a look at the code. Cross-cutting edges (settings, audit, identity, logging) appear only in the table.'
   : 'Pfeil = „benutzt“. Durchgezogen: Build- oder Typ-Kante; gestrichelt: nur zur Laufzeit über ein Interface (DI) oder einen HTTP-Endpunkt. Eine HTTP-Kante heißt: Die Quelle nennt eine Route des Ziels; ob diese Stelle zur Laufzeit erreicht wird und ob die genaue Unterroute existiert, zeigt erst der Code. Querschnitt-Kanten (Settings, Audit, Identity, Logging) stehen nur in der Tabelle.')
@@ -344,7 +536,7 @@ function checkBlueprints() {
   }
   for (const f of features) {
     const file = join(blueprintDir, `${f.slug}.md`)
-    if (!existsSync(file)) { findings.push(`${f.slug}.md fehlt`); continue }
+    if (!existsSync(file) || !isPlainAt(file)) { findings.push(`${f.slug}.md fehlt`); continue }
     const md = readText(file)
     const files = sectionOf(md, /^## (Dateien|Files)\b/m)
     for (const line of files.split('\n')) {

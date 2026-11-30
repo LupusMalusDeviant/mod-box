@@ -23,12 +23,15 @@ Claude slices a repository read-only into features and writes one Markdown file 
 | Part | What it does |
 |---|---|
 | **Mapper instructions** (`mapper/INSTRUCTIONS.md`) | The workflow Claude follows to create, update, check or publish a blueprint. It writes `docs/blueprints/INDEX.md` (overview, path mapping, edge table with Mermaid graph, commit stamp) and one file per feature (purpose, central files, dependencies, public interface, data flow). Re-runs diff against the commit stamp and rewrite only stale features. |
-| **`mapper/scripts/edges.mjs`** | A Node script without dependencies. It assigns every source file to a feature, extracts the edges between features (build references, type references, interface implementations, HTTP routes) and, with `--check`, reports paths and identifiers in the blueprint that do not exist in the code. |
-| **Map pane** (`/codebase-map`) | An interactive map of all features. In the desktop app it is a dependency graph, in the terminal a list. Pick a feature to see its purpose, what it uses, what uses it, and its files. |
+| **`mapper/scripts/edges.mjs`** | A Node script without dependencies. It assigns every source file to a feature, extracts the edges between features (build references, type references, interface implementations, HTTP routes) and, with `--check`, reports paths and identifiers in the blueprint that do not exist in the code. With `--html` it writes the edges as data (`edges.json`) and as a page (`map.html`). |
+| **`edges.json`** | The edges as data, next to `INDEX.md`: per edge its kinds (build, type, runtime, http, cross), the identifiers it goes through and a `file:line` reference; per feature its role, globs and file count. The pane reads it. The same input gives the same bytes, so it diffs cleanly. |
+| **`map.html`** | A self-contained page of the same data, with no request to the network: features grouped by role (domain, contracts, cross-cutting) with a colour and a mark each, edges coloured and dashed by kind, search, a filter per kind, zoom, and for the picked feature what it uses and what uses it, with the evidence. Open it from the repo, or share it as an artifact. |
+| **Map pane** (`/codebase-map`) | An interactive map of all features. In the desktop app it is a dependency graph, in the terminal a list. Runtime-only edges are dashed, and a layer of more than six features wraps. Pick a feature to see its purpose, what it uses and what uses it (with kind and evidence), and its files. |
 | **Live highlighting** | While Claude or a subagent edits a file, the feature that owns it turns orange. Afterwards it stays marked as "changed this session, blueprint may be stale". |
 | **Freshness band** | A line above the prompt when the blueprint is behind `HEAD`, for example "Blueprint is 3 commits / 5 files behind HEAD", with buttons to prepare the update prompt or open the map. |
 | **`CLAUDE.md` block** | A managed block in the repo's `CLAUDE.md` that tells Claude and its subagents how to use the blueprint: find the target feature through the path mapping, follow the verified edges to the affected features, open only their code. |
 | **Confluence mirror** (optional) | Publishes the blueprint as a Confluence page tree through the Atlassian MCP. |
+| **Artifact** (optional) | `/codebase-map share` prepares the prompt with which Claude publishes the map as a private artifact page, where the session has a tool for that. |
 
 The plugin has no skill. When a prompt contains "blueprint", "blueprints", "Bauplan", "Baupläne", "codebase-map" or "codebase-mapper", a `prompt.submit` hook adds a hint for that one prompt (slash commands excluded) that tells Claude to read `mapper/INSTRUCTIONS.md` first. Other prompts carry nothing from the plugin, so it adds no context tokens outside blueprint work, apart from the `CLAUDE.md` block in repos that have a blueprint.
 
@@ -125,6 +128,7 @@ A plugin loaded with `--plugin-dir` or `CLAUDE_CODE_PLUGIN_DIRS` may be keyed as
 | `/codebase-map update` | Puts "update the blueprint" into the input box. |
 | `/codebase-map check` | Puts "is the blueprint still up to date?" into the input box. |
 | `/codebase-map publish` | Puts the Confluence prompt with a placeholder for the parent page URL into the input box. |
+| `/codebase-map share` | Puts "share the blueprint map as an artifact" into the input box. |
 
 Nothing is sent until you press Enter. With `language` set to `de` the prompts are German.
 
@@ -134,12 +138,14 @@ Say "create a blueprint for this codebase" (or "erstelle einen Blueprint für di
 
 1. asks for the scope (whole repo or a subfolder),
 2. proposes a feature list with path globs per feature and waits for your confirmation,
-3. runs `edges.mjs` to assign every source file to a feature and extract the edges between features,
+3. runs `edges.mjs --html` to assign every source file to a feature, extract the edges between features and write `edges.json` and `map.html`,
 4. writes `docs/blueprints/<feature>.md` per feature and `docs/blueprints/INDEX.md`; statements about runtime behaviour carry a `file:line` reference,
 5. runs `edges.mjs --check` and fixes every path or identifier that does not exist in the code,
 6. logs the run in `docs/SkillUsed/codebase-mapper.md`.
 
-Source code is never modified. Commit the blueprint together with the `CLAUDE.md` block.
+Source code is never modified. Commit the blueprint, with `edges.json` and `map.html`, together with the `CLAUDE.md` block.
+
+A blueprint from before 0.5 has no `edges.json`. The pane then reads the edges from the Mermaid block in `INDEX.md`, as it did before; the next update run writes the two new files.
 
 ### Keeping it fresh
 
@@ -157,6 +163,12 @@ The band above the prompt tells you when an update is due. Its button "Prepare p
 - Node colours: **strong orange** means Claude is editing a file of this feature right now, **pale yellow with a dashed border** means a file of this feature changed in this session, **blue** is the selected feature.
 - The "Feature" picker shows details for one feature, with buttons to update its blueprint or publish only this feature to Confluence.
 - Files that changed but belong to no feature are listed below the map. They are candidates for the next blueprint update.
+
+### The page and the artifact
+
+`docs/blueprints/map.html` opens in any browser straight from the repo. Click a feature and only its own edges stay, with the features next to it; the panel below lists what it uses and what uses it, each with kind, identifiers and `file:line`. The legend is the filter (cross-cutting edges start switched off), Ctrl + mouse wheel zooms, and the address carries the picked feature as `#f-<slug>`. Above 300 features or 2000 edges the page leaves the graph out and keeps list and search.
+
+To share it, say "share the blueprint map as an artifact" or use `/codebase-map share` or the button in the pane. Claude first scans the blueprint for secrets and personal data, as before publishing to Confluence, then publishes the output of `edges.mjs --fragment`: the same page without its document frame, which an artifact adds itself. The artifact is private until you share it, has no link back to the feature files and no live highlighting.
 
 ## Publishing to Confluence
 
@@ -183,6 +195,7 @@ Details:
 | File | Written by | When |
 |---|---|---|
 | `docs/blueprints/INDEX.md`, `docs/blueprints/<feature>.md` | mapper | when you ask for a blueprint or an update |
+| `docs/blueprints/edges.json`, `docs/blueprints/map.html` | `edges.mjs --html`, run by the mapper | with every blueprint run; never by hand |
 | `docs/SkillUsed/codebase-mapper.md` | mapper | after every run (log) |
 | `CLAUDE.md` (block between `<!-- codebase-map:start -->` and `<!-- codebase-map:end -->`) | plugin | at session start and after turns, only in repos that have `docs/blueprints/INDEX.md`, only when the block is missing or outdated; a toast tells you. Creates `CLAUDE.md` if the repo has none; uses `.claude/CLAUDE.md` if only that exists. With `claudeMd=off` the block is removed instead. |
 | Frontmatter and page-id comments in `docs/blueprints/*.md` | mapper | only when publishing to Confluence |
@@ -225,9 +238,12 @@ hooks/claudemd.ts                 the managed CLAUDE.md block (de/en)
 hooks/i18n.ts                     visible texts, prepared prompts, MAPPER_TRIGGER and the hint text (de/en)
 mapper/INSTRUCTIONS.md            the workflow Claude reads when the hint fires
 mapper/references/                templates and reference material for the workflow
-mapper/scripts/edges.mjs          edge extraction and blueprint check (Node, no dependencies)
+mapper/scripts/edges.mjs          edge extraction, blueprint check, edges.json and map.html (Node, no dependencies)
+mapper/scripts/map-page.mjs       the page edges.mjs writes as map.html, and its form for an artifact
+mapper/scripts/edges.test.mjs     script tests on a throwaway repo (node --test)
 mapper/test-prompts.json          example prompts with the expected outcome
-tests/map.test.tsx                plugin tests
+tests/map.test.ts                 plugin tests: pane, state, commands
+tests/edges.test.ts               plugin tests: edges.json in the map, the drawing
 types/index.d.ts                  types the plugin exposes (blueprint status, map data)
 ```
 
@@ -236,6 +252,7 @@ Run the checks from the repository root:
 ```bash
 claude plugin validate .
 claude plugin test .
+node --test mapper/scripts/edges.test.mjs
 ```
 
 To work on the plugin with hot reload, load the clone with `claude --plugin-dir <path>`; saving a file reloads the hooks module.
