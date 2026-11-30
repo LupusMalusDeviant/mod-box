@@ -825,6 +825,9 @@ export function agyErrorKind(message: string): RunError['kind'] {
   return classifyError(message)
 }
 
+// The first value that is text with more than blanks, or undefined (N249, N252).
+const firstText = (...values: unknown[]) => values.find((v): v is string => typeof v === 'string' && v.trim() !== '')
+
 const agy: Backend = {
   id: 'agy',
   capabilities: { budgetUsd: false, presetSessionId: false, inProcessOwnsGuard: false, sandbox: true, usage: 'tokens', streamsEvents: true },
@@ -877,8 +880,10 @@ const agy: Backend = {
     const texts = new Map<number, string>()
     for (const e of jsonLines(r.stdout)) {
       const su = obj(e.step_update)
-      // an empty id hides no later one of the same event (N242)
-      const id = str(obj(e.init).conversation_id) || str(e.conversation_id) || str(su.conversation_id) || str(obj(e.result).conversation_id)
+      // the first id of the event that is text with more than blanks; an
+      // empty or blank one hides no later one, an unsafe one keeps none
+      // (N242, N252)
+      const id = firstText(obj(e.init).conversation_id, e.conversation_id, su.conversation_id, obj(e.result).conversation_id)
       if (!sessionId && id && isSafeSession(id)) sessionId = id
       if (e.event === 'init') model ??= str(obj(e.init).model)
       else if (e.event === 'step_update') {
@@ -903,13 +908,15 @@ const agy: Backend = {
     const status = result ? str(result.status) : undefined
     let error: RunError | undefined
     if (status === 'ERROR') {
-      const msg = str(result?.error) || 'agy reported an error'
+      // a blank error counts as missing (N251)
+      const msg = firstText(result?.error) || 'agy reported an error'
       const extra = processFailure(r)
       error = { kind: agyErrorKind(msg), message: extra ? `${cut(msg)} · ${extra}` : cut(msg) }
     } else if (result && status !== 'SUCCESS') {
       // the signal or read error goes with it, as with ERROR (N245)
       const extra = processFailure(r)
-      const msg = cut(`agy ended with status ${status ?? '(none)'}`)
+      // a blank status reads (none); the check above stays literal (N251)
+      const msg = cut(`agy ended with status ${firstText(status) || '(none)'}`)
       error = { kind: 'unknown', message: extra ? `${msg} · ${extra}` : msg }
     }
     // a nonzero exit is a failure even when an answer came first (N26)
@@ -1015,13 +1022,13 @@ export function liveLine(id: BackendId, line: string): string | undefined {
   const short = (s: unknown) => cut(String(s ?? '').replace(/\s+/g, ' ').trim(), 160)
   // agy: one line per tool start, tool error and finished step (N236)
   if (id === 'agy') {
-    if (e.event === 'result') return `result: ${short(obj(e.result).status)}`
+    // a status that is no text, or blank, reads (none) (N253)
+    if (e.event === 'result') return `result: ${short(firstText(obj(e.result).status) || '(none)')}`
     if (e.event !== 'step_update') return undefined
     const su = obj(e.step_update)
     const tool = obj(su.tool_info)
-    // the first value that is text with more than blanks; empty, blank and
-    // non-text values hide no later one (N249)
-    const first = (...values: unknown[]) => values.find((v): v is string => typeof v === 'string' && v.trim() !== '') ?? ''
+    // empty, blank and non-text values hide no later one (N249)
+    const first = (...values: unknown[]) => firstText(...values) ?? ''
     // the name is cut and redacted like the rest of the line (N247)
     const name = short(first(su.tool_name, tool.name, su.step_type) || 'step')
     if (su.state === 'ERROR') {

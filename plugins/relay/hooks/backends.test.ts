@@ -1152,6 +1152,35 @@ describe('agy, Nachtrag 3b', () => {
     expect(BACKENDS.agy.parse({ ...base, stdout: jsonl({ event: 'result', result: {} }), exitCode: 0 }).error).toEqual({ kind: 'unknown', message: 'agy ended with status (none)' })
   })
 
+  test('N251: a blank status reads (none), a blank error counts as missing; SUCCESS stays literal', () => {
+    const err = (result: Record<string, unknown>) => BACKENDS.agy.parse(done(jsonl({ event: 'result', result }), 0)).error
+    expect(err({ status: '', response: '' })).toEqual({ kind: 'unknown', message: 'agy ended with status (none)' })
+    expect(err({ status: '   ', response: '' })).toEqual({ kind: 'unknown', message: 'agy ended with status (none)' })
+    expect(err({ status: 'ERROR', error: '   ' })).toEqual({ kind: 'unknown', message: 'agy reported an error' })
+    expect(err({ status: 'SUCCESS ', response: 'r' })?.kind).toBe('unknown')
+  })
+
+  test('N252: a blank session id hides no later one; an unsafe first one keeps none', () => {
+    const sid = (e: Record<string, unknown>) => BACKENDS.agy.parse(done(jsonl(e))).sessionId
+    expect(sid({ event: 'init', conversation_id: CONV, init: { conversation_id: '   ' } })).toBe(CONV)
+    expect(sid({ event: 'init', conversation_id: CONV, init: { conversation_id: 'token:abcdef0123456789abcd' } })).toBe(undefined)
+  })
+
+  test('N253: a result without a text status is "result: (none)" in live.log', () => {
+    const line = (result: Record<string, unknown>) => liveLine('agy', JSON.stringify({ event: 'result', result }))
+    expect(line({ status: { code: 1 } })).toBe('result: (none)')
+    expect(line({})).toBe('result: (none)')
+    expect(line({ status: '  ' })).toBe('result: (none)')
+    expect(line({ status: 'SUCCESS' })).toBe('result: SUCCESS')
+  })
+
+  test('N254: a key marker in the 11th denied action or past character 60 hides every shown one', () => {
+    const denied = (actions: string[]) => BACKENDS.agy.parse(done(ok({ denied_actions: actions.map(action => ({ action })) }))).deniedActions
+    const eleventh = [...Array.from({ length: 10 }, (_, i) => `a${i}`), '-----BEGIN RSA PRIVATE KEY-----']
+    expect(denied(eleventh)).toEqual(Array(10).fill('(hidden)'))
+    expect(denied([`${'x'.repeat(70)} -----BEGIN RSA PRIVATE KEY----- ${BODY}`, 'command'])).toEqual(['(hidden)', '(hidden)'])
+  })
+
   test('N248: every switch together in its fixed order; a rule with a line break is ignored', () => {
     const a = BACKENDS.agy.build(
       agySpec({ model: 'gemini-4-neon-high', isNew: false, sessionId: CONV, allowedTools: ['Bash(npm test)', 'Bash(a\nb)'], settings: { ...spec().settings, permissionMode: 'plan' } }),
