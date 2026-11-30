@@ -159,7 +159,8 @@ describe('agy backend', () => {
     if (!(await w.start($))) return
     await w.send($, { role: 'scout', task: 't' })
     await w.until(() => w.submitted.length === 1)
-    for (const text of [w.submitted[0]!, w.files.get('.relay/runs/scout/live.log')!, w.files.get('.relay/runs/scout/001.packet.json')!]) {
+    // full.md holds the worker's answer too (N250 c)
+    for (const text of [w.submitted[0]!, w.files.get('.relay/runs/scout/live.log')!, w.files.get('.relay/runs/scout/001.packet.json')!, w.files.get('.relay/runs/scout/001.full.md')!]) {
       expect(text).not.toContain('example-bearer-value-0001')
       expect(text).not.toContain('example-token-value-0002')
       expect(text).not.toContain('example-password-0003')
@@ -191,7 +192,8 @@ describe('agy backend, Nachtrag 3b', () => {
     if (!(await w.start($))) return
     await w.send($, { role: 'scout', task: 't' })
     await w.until(() => w.submitted.length === 1)
-    expect(w.submitted[0]).toContain('agy denied 2 action(s)')
+    // every entry is hidden, not only the key part (N240 b, N250 c)
+    expect(w.submitted[0]).toContain('agy denied 2 action(s) it could not ask for: (hidden), (hidden);')
     for (const [name, text] of [['report', w.submitted[0]!], ...[...w.files].filter(([p]) => p.startsWith('.relay/runs/'))]) {
       expect(`${name}: ${text}`).not.toContain(BODY)
     }
@@ -205,6 +207,24 @@ describe('agy backend, Nachtrag 3b', () => {
     expect(w.spawns).toHaveLength(0)
     expect(w.submitted[0]).toContain('Worker was not started')
     expect(w.submitted[0]).toContain('Status: failed')
+  })
+
+  test('N250 a: a refused model keeps the session; a credential model name is in no report', { options: AGY }, async ($: any, on: any) => {
+    const w = fakeWorld(on)
+    if (!(await w.start($))) return
+    await w.send($, { role: 'scout', task: 'one', model: 'gemini-4-neon-high' })
+    await w.until(() => w.submitted.length === 1)
+    await w.send($, { role: 'scout', task: 'two', model: 'token=example-token-value-0002' })
+    await w.until(() => w.submitted.length === 2)
+    expect(w.spawns).toHaveLength(1)
+    expect(w.submitted[1]).toContain('Worker was not started')
+    for (const text of [w.submitted[1]!, w.files.get('.relay/runs/scout/002.packet.json') ?? '', await w.status($)]) {
+      expect(text).not.toContain('example-token-value-0002')
+    }
+    await w.send($, { role: 'scout', task: 'three', model: 'gemini-4-neon-high' })
+    await w.until(() => w.submitted.length === 3)
+    const argv = w.spawns[1]!.argv
+    expect(argv[argv.indexOf('--conversation') + 1]).toBe('00000001-c625-445b-8cfe-f4af83bec784')
   })
 
   test('N248: without a packet the fallback compressor builds one', { options: AGY }, async ($: any, on: any) => {

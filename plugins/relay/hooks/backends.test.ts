@@ -1134,6 +1134,24 @@ describe('agy, Nachtrag 3b', () => {
     expect(line({ state: 'ACTIVE', step_type: 'tool', tool_name: 'write_file', tool_info: { parameters: { CommandLine: '', Path: 'C:\\w\\a.md' } } })).toBe('→ write_file: C:\\w\\a.md')
   })
 
+  test('N249: empty or blank values hide no fallback in live.log', () => {
+    const line = (su: Record<string, unknown>) => liveLine('agy', JSON.stringify({ event: 'step_update', step_update: su }))
+    expect(line({ state: 'ACTIVE', step_type: 'tool', tool_name: '', tool_info: { name: 'run_command', parameters: { CommandLine: 'npm test' } } })).toBe('→ run_command: npm test')
+    expect(line({ state: 'ACTIVE', step_type: 'tool', tool_name: '  ', tool_info: { name: '', parameters: { CommandLine: 'npm test' } } })).toBe('→ tool: npm test')
+    expect(line({ state: 'ERROR', step_type: 'tool', tool_name: 'run_command', error: '', tool_info: { error: { message: 'permission check failed' } } })).toBe('✗ run_command: permission check failed')
+    expect(line({ state: 'ERROR', step_type: 'tool', tool_name: 'run_command', error: { message: '' }, tool_info: { error: ' denied ' } })).toBe('✗ run_command: denied')
+    expect(line({ state: 'ERROR', step_type: 'tool', tool_name: 'run_command', error: { message: { code: 1 } }, tool_info: { error: { message: 'real reason' } } })).toBe('✗ run_command: real reason')
+    expect(line({ state: 'ACTIVE', step_type: 'tool', tool_name: 'write_file', tool_info: { parameters: { CommandLine: '   ', Path: 'C:\\w\\a.md' } } })).toBe('→ write_file: C:\\w\\a.md')
+  })
+
+  test('N250 b: ERROR keeps the signal and the read error; a result without status', () => {
+    const base = { stderr: '', isTimedOut: false, isStoppedByLimit: false }
+    const failed = jsonl({ event: 'result', result: { conversation_id: CONV, status: 'ERROR', response: '', error: 'not signed in' } })
+    expect(BACKENDS.agy.parse({ ...base, stdout: failed, signal: 'SIGTERM' }).error).toEqual({ kind: 'auth', message: 'not signed in · ended by signal SIGTERM' })
+    expect(BACKENDS.agy.parse({ ...base, stdout: failed, streamError: 'EPIPE' }).error).toEqual({ kind: 'auth', message: 'not signed in · reading the output failed: EPIPE' })
+    expect(BACKENDS.agy.parse({ ...base, stdout: jsonl({ event: 'result', result: {} }), exitCode: 0 }).error).toEqual({ kind: 'unknown', message: 'agy ended with status (none)' })
+  })
+
   test('N248: every switch together in its fixed order; a rule with a line break is ignored', () => {
     const a = BACKENDS.agy.build(
       agySpec({ model: 'gemini-4-neon-high', isNew: false, sessionId: CONV, allowedTools: ['Bash(npm test)', 'Bash(a\nb)'], settings: { ...spec().settings, permissionMode: 'plan' } }),

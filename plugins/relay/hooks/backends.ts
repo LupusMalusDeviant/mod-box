@@ -1019,16 +1019,19 @@ export function liveLine(id: BackendId, line: string): string | undefined {
     if (e.event !== 'step_update') return undefined
     const su = obj(e.step_update)
     const tool = obj(su.tool_info)
+    // the first value that is text with more than blanks; empty, blank and
+    // non-text values hide no later one (N249)
+    const first = (...values: unknown[]) => values.find((v): v is string => typeof v === 'string' && v.trim() !== '') ?? ''
     // the name is cut and redacted like the rest of the line (N247)
-    const name = short(su.tool_name ?? tool.name ?? su.step_type ?? 'step')
+    const name = short(first(su.tool_name, tool.name, su.step_type) || 'step')
     if (su.state === 'ERROR') {
       // an error may come as text or as { message } (N247)
-      return `✗ ${name}: ${short(str(su.error) ?? obj(su.error).message ?? str(tool.error) ?? obj(tool.error).message ?? '')}`
+      return `✗ ${name}: ${short(first(su.error, obj(su.error).message, tool.error, obj(tool.error).message))}`
     }
     if (su.step_type === 'tool' && su.state === 'ACTIVE') {
       const p = obj(tool.parameters)
-      // an empty CommandLine falls back to the path (N247)
-      return `→ ${name}: ${short(str(p.CommandLine) || str(p.Path) || '')}`
+      // an empty CommandLine falls back to the path (N247, N249)
+      return `→ ${name}: ${short(first(p.CommandLine, p.Path))}`
     }
     if (su.state === 'DONE' && su.usage) {
       const u = agyUsage(su.usage)
