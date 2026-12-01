@@ -1054,9 +1054,16 @@ export const register: Register = (on, options) => {
       const width = Math.max(180, Math.min(1600, (e.props.bodyColumns || 100) * 8 - 96))
       return (
         <Box flexDirection="row" alignItems="center" gap={1}>
-          <Svg source={rowSvg(f, width, isWorking)} alt={`${f.title}: ${label(f)}, ${percent}`} width={width} height={H} />
-          {crewButton}
-          {dismiss}
+          {/* Mod Box: the 8 px per column are an estimate, and inside the box's band the slot is narrower than it.
+              Without a fixed width the drawing takes its own width up to the slot and scales down with it, so
+              the count and the dismiss beside it stay in view instead of being pushed out at the right. */}
+          <Box flexGrow={1} flexShrink={1}>
+            <Svg source={rowSvg(f, width, isWorking)} alt={`${f.title}: ${label(f)}, ${percent}`} />
+          </Box>
+          <Box flexDirection="row" alignItems="center" gap={1} flexShrink={0}>
+            {crewButton}
+            {dismiss}
+          </Box>
         </Box>
       )
     }

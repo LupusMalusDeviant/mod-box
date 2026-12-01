@@ -321,6 +321,8 @@ function build() {
     needs: m.needs ?? [],
     compat: { surfaces: m.compat?.surfaces ?? ['terminal', 'desktop', 'vscode', 'mobile'], os: m.compat?.os ?? ['windows', 'mac', 'linux'], needs: m.compat?.needs ?? [] },
     reach: reachOf(codeOf(m)),
+    // Copied folders this mod is built from besides its own (extraDirs): an upstream update of one is this mod's.
+    copies: [...new Set((m.extraDirs ?? []).map(d => /^mods\/([^/]+)/.exec(String(d).replace(/\\/g, '/'))?.[1]).filter(name => name && name !== m.id && fs.existsSync(path.join(ROOT, 'mods', name, 'upstream.json'))))],
   }))
   const groups = { imported: { en: 'Imported', de: 'Übernommen' }, ...(box.groups ?? {}) }
   write(
@@ -328,7 +330,7 @@ function build() {
     GENERATED +
       `export type Text = { en: string; de: string }\n` +
       `export type CatalogField = { key: string; title: Text; description: Text; labels: Record<string, Record<string, string>>; options: string[] | null; type: string; multiple: boolean; default: string | boolean | number | string[] }\n` +
-      `export type CatalogMod = { id: string; toggle: string; default: boolean; band: boolean; title: Text; description: Text; group: string; costs: Text | null; params: CatalogField[]; imported: boolean; upstream: string; source: string | null; commands: Array<{ name: string; text: Text }>; tokens: 'none' | 'optional' | 'always'; needs: string[]; compat: { surfaces: string[]; os: string[]; needs: string[] }; reach: Reach }\n` +
+      `export type CatalogMod = { id: string; toggle: string; default: boolean; band: boolean; title: Text; description: Text; group: string; costs: Text | null; params: CatalogField[]; imported: boolean; upstream: string; source: string | null; commands: Array<{ name: string; text: Text }>; tokens: 'none' | 'optional' | 'always'; needs: string[]; compat: { surfaces: string[]; os: string[]; needs: string[] }; reach: Reach; copies: string[] }\n` +
       `/** What a mod may do, read from its source at build time (tools/box.mjs reachOf). */\n` +
       `export type Reach = { reads: boolean; writes: boolean; runs: boolean; programs: string[]; network: boolean; model: boolean; settings: boolean }\n` +
       `export type CatalogProfile = { id: string; label: Text; set: Array<[string, boolean]> }\n\n` +
@@ -1169,14 +1171,11 @@ function nativeCmd(a) {
       // The same rules as for the box's own mods; only managed, trusted plugins are switched.
       const p = (box.profiles ?? {})[id]
       if (!p) throw new Error(t(`Profil ${id} gibt es nicht`, `no profile ${id}`))
-      const changes = []
-      for (const n of native.list(exe, { self: box.plugin })) {
-        if (!n.managed || !n.trusted || n.missing) continue
-        const want = ruleSays(p.rule ?? p.set, { toggle: n.id, group: n.group, tokens: n.tokens, default: true, imported: true })
-        if (want === n.enabled) continue
-        native.setEnabled(exe, n.id, want)
-        changes.push({ id: n.id, enabled: want })
-      }
+      const changes = native.switchByProfile(
+        native.list(exe, { self: box.plugin }),
+        n => ruleSays(p.rule ?? p.set, { toggle: n.id, group: n.group, tokens: n.tokens, default: true, imported: true }),
+        (pluginId, want) => native.setEnabled(exe, pluginId, want),
+      )
       return { ok: true, profile: id, changes, restart: changes.length > 0 }
     }
     default:

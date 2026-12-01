@@ -62,7 +62,129 @@ function jsonLine(text) {
 
 const firstLine = s => String(s).trim().split('\n').filter(Boolean).pop() ?? ''
 
-/** All installed plugins as Claude Code reports them, plus what the box knows about each. */
+// A version as Claude Code reports it has one of four ranks, the higher one wins:
+//   3  a run of numbers with at least one dot, a leading v allowed: 0.5.0, v2.1
+//   2  any other text: a commit hash (also one of digits only), 1.0.0-rc.1
+//   1  "unknown"
+//   0  empty
+// The numbers stay runs of digits (leading zeros dropped): a number of any length compares exactly, none becomes
+// a floating-point value.
+const numbersOf = v => (/^v?\d+(\.\d+)+$/.test(String(v)) ? String(v).replace(/^v/, '').split('.').map(n => n.replace(/^0+(?=\d)/, '')) : null)
+const rankOf = v => (numbersOf(v) ? 3 : String(v ?? '') === '' ? 0 : String(v) === 'unknown' ? 1 : 2)
+const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+
+/** Which version is higher: 1, -1, or 0 when neither is. Runs of numbers compare as numbers: 0.10.0 is above 0.9.0. */
+export function compareVersions(a, b) {
+  const d = rankOf(a) - rankOf(b)
+  if (d !== 0) return d < 0 ? -1 : 1
+  const x = numbersOf(a)
+  const y = numbersOf(b)
+  if (x === null || y === null) return 0
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const m = x[i] ?? '0'
+    const n = y[i] ?? '0'
+    // of two runs of digits without leading zeros the longer is the higher; of equal length, the text decides
+    const step = m.length - n.length || byText(m, n)
+    if (step !== 0) return step < 0 ? -1 : 1
+  }
+  return 0
+}
+
+/** The same version: equal as runs of numbers (1.0 and 1.0.0), or the same text. Two commit hashes are not. */
+export function sameVersion(a, b) {
+  return String(a ?? '') === String(b ?? '') || (numbersOf(a) !== null && numbersOf(b) !== null && compareVersions(a, b) === 0)
+}
+
+// The places of one plugin in their fixed order: the user first, then by project path character by character
+// (not by the system's language), and for one path project before local before anything else.
+const SCOPE_ORDER = ['project', 'local']
+const scopeRank = scope => (SCOPE_ORDER.includes(scope) ? SCOPE_ORDER.indexOf(scope) : SCOPE_ORDER.length)
+/** The entries of one plugin as Claude Code lists them, in the order of its places. */
+export function inPlaceOrder(entries) {
+  return [...entries].sort(
+    (a, b) =>
+      Number(a.scope !== 'user') - Number(b.scope !== 'user') ||
+      byText(String(a.projectPath ?? ''), String(b.projectPath ?? '')) ||
+      scopeRank(String(a.scope ?? '')) - scopeRank(String(b.scope ?? '')) ||
+      byText(String(a.scope ?? ''), String(b.scope ?? '')),
+  )
+}
+
+const configDir = () => process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
+
+/** The settings file that switches a plugin at a place, or null for a place the box knows no file of. */
+function settingsFileOf(scope, project) {
+  if (scope === 'user') return path.join(configDir(), 'settings.json')
+  // A relative path would be read against the folder this tool runs in: some other project's file.
+  if (!project || !path.isAbsolute(project)) return null
+  if (scope === 'project') return path.join(project, '.claude', 'settings.json')
+  if (scope === 'local') return path.join(project, '.claude', 'settings.local.json')
+  return null
+}
+
+/**
+ * Whether a plugin is on at one place: `enabledPlugins[id]` of that place's settings file, read only. Null when
+ * the file or the entry is missing or the place has no file here: not known. `claude plugin list --json` cannot
+ * say it: its `enabled` is the same on every entry of a plugin, the state in the folder the command ran in.
+ * The file belongs to a project the box does not know: only an ordinary file of at most 1 MiB is read (no pipe,
+ * no device, nothing huge), and a byte order mark in front of it is passed over.
+ */
+const SETTINGS_MAX = 1024 * 1024
+export function placeEnabled(id, scope, project) {
+  const file = settingsFileOf(scope, project)
+  if (!file) return null
+  try {
+    const st = fs.statSync(file)
+    if (!st.isFile() || st.size > SETTINGS_MAX) return null
+    const all = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''))?.enabledPlugins
+    const value = all && typeof all === 'object' && Object.hasOwn(all, id) ? all[id] : null
+    return typeof value === 'boolean' ? value : null
+  } catch {
+    return null
+  }
+}
+
+/** The entry with the highest version; among equals the one that comes first stays. Undefined for none. */
+const topOf = entries => entries.reduce((best, p) => (compareVersions(p.version ?? '', best.version ?? '') > 0 ? p : best), entries[0])
+
+/**
+ * Claude Code lists a plugin once per place it is installed in (the user, each project). One entry per plugin
+ * here, its places beside it: the user first, then the others by project. The version is the highest one;
+ * installPath and hasUserConfig come from the place that has it. Each place's `enabled` comes from its settings
+ * file (stateOf). The plugin's `enabled` is what the switch works on: the user's place where its state is known
+ * (enable and disable go there), otherwise whether any place is on.
+ */
+export function groupByPlugin(installed, stateOf = placeEnabled) {
+  const byId = new Map()
+  for (const p of installed) {
+    if (!byId.has(p.id)) byId.set(p.id, [])
+    byId.get(p.id).push(p)
+  }
+  return [...byId.entries()].map(([id, unordered]) => {
+    const entries = inPlaceOrder(unordered)
+    const places = entries.map(p => {
+      const scope = String(p.scope ?? '')
+      const project = p.projectPath ? String(p.projectPath) : null
+      return { scope, project, version: String(p.version ?? ''), enabled: stateOf(id, scope, project) }
+    })
+    const top = topOf(entries)
+    const all = key => [...new Set(entries.flatMap(p => (p[key] ?? []).map(String)))]
+    const own = places.find(place => place.scope === 'user')
+    return {
+      id,
+      version: String(top.version ?? ''),
+      scope: places[0]?.scope ?? null,
+      enabled: typeof own?.enabled === 'boolean' ? own.enabled : places.some(place => place.enabled === true),
+      installPath: top.installPath ?? null,
+      hasUserConfig: top.hasUserConfig === true,
+      errors: all('errors'),
+      notes: all('notes'),
+      places,
+    }
+  })
+}
+
+/** All installed plugins as Claude Code reports them, one entry per plugin, plus what the box knows about each. */
 export function list(exe, { self = 'mod-box' } = {}) {
   const r = cli(exe, ['plugin', 'list', '--json'])
   let installed = []
@@ -72,19 +194,19 @@ export function list(exe, { self = 'mod-box' } = {}) {
     throw new Error(`claude plugin list --json: ${firstLine(r.stderr) || firstLine(r.stdout)}`)
   }
   const reg = readRegistry()
-  const out = installed
-    .filter(p => !p.id.startsWith(self + '@'))
+  const out = groupByPlugin(installed.filter(p => !p.id.startsWith(self + '@')))
     .map(p => {
       const meta = reg.plugins[p.id] ?? null
       return {
         id: p.id,
-        version: p.version ?? '',
+        version: p.version,
         scope: p.scope,
-        enabled: p.enabled === true,
-        installPath: p.installPath ?? null,
-        hasUserConfig: p.hasUserConfig === true,
-        errors: (p.errors ?? []).map(String),
-        notes: (p.notes ?? []).map(String),
+        enabled: p.enabled,
+        installPath: p.installPath,
+        hasUserConfig: p.hasUserConfig,
+        errors: p.errors,
+        notes: p.notes,
+        places: p.places,
         managed: meta?.managed === true,
         trusted: meta?.trusted === true,
         group: meta?.group ?? 'native',
@@ -96,7 +218,7 @@ export function list(exe, { self = 'mod-box' } = {}) {
     })
   // Registry entries whose plugin is gone (uninstalled outside the box) are reported, not hidden.
   for (const [id, meta] of Object.entries(reg.plugins)) {
-    if (!out.some(p => p.id === id)) out.push({ id, version: '', scope: null, enabled: false, installPath: null, hasUserConfig: false, errors: ['not installed any more'], notes: [], managed: meta.managed === true, trusted: meta.trusted === true, group: meta.group ?? 'native', tokens: meta.tokens ?? 'none', compat: meta.compat ?? null, changedAt: meta.changedAt ?? null, source: meta.source ?? null, missing: true })
+    if (!out.some(p => p.id === id)) out.push({ id, version: '', scope: null, enabled: false, installPath: null, hasUserConfig: false, errors: ['not installed any more'], notes: [], managed: meta.managed === true, trusted: meta.trusted === true, group: meta.group ?? 'native', tokens: meta.tokens ?? 'none', compat: meta.compat ?? null, changedAt: meta.changedAt ?? null, source: meta.source ?? null, missing: true, places: [] })
   }
   return out
 }
@@ -170,7 +292,9 @@ function touch(id, patch = {}) {
  */
 export function install(exe, plugin, { source = null, meta = {}, acceptCommand = null } = {}) {
   // With --marketplace the CLI wants the bare name; the marketplace part of the id comes from the source.
-  const args = ['plugin', 'install', source ? plugin.split('@')[0] : plugin, '--json']
+  // Always for the user, and switched off there: without a scope the switch would go to the project when this
+  // runs inside one the plugin is installed in already, and the new, untrusted copy would stay on for the user.
+  const args = ['plugin', 'install', source ? plugin.split('@')[0] : plugin, '--scope', 'user', '--json']
   if (source) args.push('--marketplace', source)
   if (acceptCommand) args.push('--accept-command', acceptCommand)
   const r = cli(exe, args)
@@ -179,7 +303,7 @@ export function install(exe, plugin, { source = null, meta = {}, acceptCommand =
   if (r.code !== 0 || (j && j.outcome && j.outcome !== 'ok')) throw new Error(j?.message ?? (firstLine(r.stderr) || firstLine(r.stdout) || 'install failed'))
   const id = j?.pluginId ?? plugin
   // Foreign code stays off until trusted.
-  const off = cli(exe, ['plugin', 'disable', id, '--json'])
+  const off = cli(exe, ['plugin', 'disable', id, '--scope', 'user', '--json'])
   const reg = readRegistry()
   reg.plugins[id] = { managed: true, trusted: false, group: meta.group ?? 'native', tokens: meta.tokens ?? 'none', compat: meta.compat ?? null, source: source ?? id.split('@')[1] ?? null, addedAt: new Date().toISOString(), changedAt: new Date().toISOString() }
   writeRegistry(reg)
@@ -245,68 +369,173 @@ export function setTrust(id, trusted) {
   return { ok: true, id, trusted }
 }
 
-/** Switches a plugin. A managed plugin nobody trusted yet is not switched on. */
+/**
+ * Whether the switch reaches a plugin: it is installed for the user. A list without places at all (one an earlier
+ * version stored) says nothing against it; an empty one does: the plugin is installed nowhere.
+ */
+export const hasUserPlace = places => places == null || places.some(place => place.scope === 'user')
+
+/**
+ * Switches a plugin, always for the user (--scope user): without a scope Claude Code picks the project when the
+ * command runs inside one the plugin is installed in. A plugin installed in projects only is not switched: at
+ * the user's scope there is nothing to switch. A managed plugin nobody trusted yet is not switched on.
+ */
 export function setEnabled(exe, id, enabled) {
   const meta = readRegistry().plugins[id]
   if (enabled && meta?.managed && !meta.trusted) throw new Error(`${id} is not trusted yet: trust it first (it is foreign code)`)
-  const r = cli(exe, ['plugin', enabled ? 'enable' : 'disable', id, '--json'])
+  const entries = entriesOf(exe, id)
+  // Claude Code would answer "already disabled at user scope" for a plugin it does not know at all.
+  if (!entries.length) throw new Error(`${id} is not installed`)
+  if (!hasUserPlace(entries)) {
+    const where = entries.map(p => p.projectPath ?? p.scope).join(', ')
+    throw new Error(`${id} is not installed for the user, only in ${where}: it is switched there, with claude plugin ${enabled ? 'enable' : 'disable'} in that project`)
+  }
+  const r = cli(exe, ['plugin', enabled ? 'enable' : 'disable', id, '--scope', 'user', '--json'])
   const j = jsonLine(r.stdout)
   const already = /already (enabled|disabled)/i.test(r.stderr + r.stdout) || j?.failureCode === 'already_in_goal_state'
   if (r.code !== 0 && !already) throw new Error(j?.message ?? (firstLine(r.stderr) || firstLine(r.stdout) || 'failed'))
-  touch(id)
+  // "Was already so" is no change: the registry keeps its time, the window asks for no restart.
+  if (!already) touch(id)
   return { ok: true, id, enabled, unchanged: already, restart: !already }
 }
 
-function hashTree(dir) {
+/**
+ * A profile over the native plugins: only managed, trusted ones installed for the user are switched, and only
+ * where the profile wants something else than the plugin shows. A switch Claude Code answers with "was already
+ * so" is no change and asks for no restart.
+ *   wantOf(plugin): what the profile wants; setOne(id, want): setEnabled, returning { unchanged }.
+ */
+export function switchByProfile(plugins, wantOf, setOne) {
+  const changes = []
+  for (const n of plugins) {
+    if (!n.managed || !n.trusted || n.missing || !hasUserPlace(n.places)) continue
+    const want = wantOf(n)
+    if (want === n.enabled) continue
+    if (!setOne(n.id, want).unchanged) changes.push({ id: n.id, enabled: want })
+  }
+  return changes
+}
+
+export function hashTree(dir) {
   const out = {}
   const walk = d => {
     if (!d || !fs.existsSync(d)) return
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
       if (e.name === '.git' || e.name === 'node_modules') continue
       const p = path.join(d, e.name)
+      const name = path.relative(dir, p).replace(/\\/g, '/')
       if (e.isDirectory()) walk(p)
-      else out[path.relative(dir, p).replace(/\\/g, '/')] = crypto.createHash('sha1').update(fs.readFileSync(p)).digest('hex')
+      // A link is noted as a link, never followed: its target may be gone, or lie outside the plugin.
+      else if (e.isSymbolicLink()) out[name] = 'link:' + fs.readlinkSync(p)
+      else if (e.isFile()) out[name] = crypto.createHash('sha1').update(fs.readFileSync(p)).digest('hex')
     }
   }
   walk(dir)
   return out
 }
 
+/** The entries of one plugin as `claude plugin list --json` gives them, in the order of its places. */
+function entriesOf(exe, id, run = cli) {
+  const r = run(exe, ['plugin', 'list', '--json'])
+  let installed = []
+  try {
+    installed = JSON.parse(r.stdout)
+  } catch {
+    throw new Error(`claude plugin list --json: ${firstLine(r.stderr) || firstLine(r.stdout)}`)
+  }
+  return inPlaceOrder(installed.filter(p => p.id === id))
+}
+
+const placeKey = p => `${p.scope ?? ''}|${p.projectPath ?? ''}`
+
+/**
+ * Which place an update is reported for, as { before, after }: always one and the same place on both sides,
+ * never the folders of two different ones.
+ *   1. a place there before and after whose version (as sameVersion) or folder differs, the user first;
+ *   2. otherwise a place that is new: before is null, everything in it counts as added;
+ *   3. otherwise (nothing moved, or a place only went away) the place with the highest version now, and the
+ *      same place before.
+ * Null when the plugin has no place any more.
+ */
+export function movedPlace(before, after) {
+  const earlier = p => before.find(old => placeKey(old) === placeKey(p)) ?? null
+  after = inPlaceOrder(after)
+  for (const now of after) {
+    const old = earlier(now)
+    if (old && (!sameVersion(now.version, old.version) || (now.installPath ?? null) !== (old.installPath ?? null))) return { before: old, after: now }
+  }
+  for (const now of after) if (!earlier(now)) return { before: null, after: now }
+  const top = topOf(after)
+  return top ? { before: earlier(top), after: top } : null
+}
+
 /**
  * Updates a plugin and records what changed: files added, removed and changed between the old and
  * the new installed copy, and a text diff of the changed text files (kept for the window).
+ * `run` stands in for Claude Code in tests; git is always the real one.
  */
-export function update(exe, id) {
-  const before = list(exe).find(p => p.id === id)
-  if (!before) throw new Error(`${id} is not installed`)
-  const oldDir = before.installPath
-  const oldHashes = hashTree(oldDir)
-  // The old copy may be removed by the update: keep a temporary copy for the diff.
-  const keep = oldDir && fs.existsSync(oldDir) ? fs.mkdtempSync(path.join(os.tmpdir(), 'mbx-old-')) : null
-  if (keep) fs.cpSync(oldDir, keep, { recursive: true, filter: p => !/[\\/](\.git|node_modules)([\\/]|$)/.test(p) })
-  const r = cli(exe, ['plugin', 'update', id, '--json'])
-  const j = jsonLine(r.stdout) ?? jsonLine(r.stderr)
-  if (j?.shownCommand) return { ok: false, confirm: { sha256: j.shownCommand.sha256, command: j.shownCommand.command ?? '' }, message: j.message ?? '' }
-  if (r.code !== 0) {
-    if (keep) fs.rmSync(keep, { recursive: true, force: true })
-    throw new Error(j?.message ?? (firstLine(r.stderr) || firstLine(r.stdout) || 'update failed'))
+export function update(exe, id, { run = cli } = {}) {
+  const placesBefore = entriesOf(exe, id, run)
+  if (!placesBefore.length) throw new Error(`${id} is not installed`)
+  // Every place's folder may be the one the update replaces: keep a temporary copy of each for the diff.
+  const kept = new Map()
+  const snapshot = dir => {
+    if (!dir || kept.has(dir)) return
+    const entry = { keep: null, hashes: {} }
+    // Noted before anything is copied: whatever fails from here on, the copy is removed again.
+    kept.set(dir, entry)
+    if (!fs.existsSync(dir)) return
+    // The folder itself may be a link (it is followed, as hashTree does); what lies in it is not.
+    const root = fs.realpathSync(dir)
+    if (!fs.statSync(root).isDirectory()) return
+    entry.keep = fs.mkdtempSync(path.join(os.tmpdir(), 'mbx-old-'))
+    // Only folders and ordinary files go into the copy (it only feeds the text diff): no link, pipe or socket.
+    // .git and node_modules are left out inside the plugin; a folder of that name above it says nothing.
+    fs.cpSync(root, entry.keep, {
+      recursive: true,
+      filter: p => {
+        if (p === root) return true
+        if (/[\\/](\.git|node_modules)([\\/]|$)/.test(p.slice(root.length))) return false
+        const st = fs.lstatSync(p)
+        return st.isDirectory() || st.isFile()
+      },
+    })
+    entry.hashes = hashTree(dir)
   }
-  const after = list(exe).find(p => p.id === id)
-  const newHashes = hashTree(after?.installPath)
-  const added = Object.keys(newHashes).filter(f => !(f in oldHashes))
-  const removed = Object.keys(oldHashes).filter(f => !(f in newHashes))
-  const changed = Object.keys(newHashes).filter(f => f in oldHashes && oldHashes[f] !== newHashes[f])
-  let diffText = ''
-  if (keep && after?.installPath && changed.length) {
-    const d = cli('git', ['diff', '--no-index', '--no-color', '--stat', '-p', keep, after.installPath], { timeout: 60_000 })
-    diffText = (d.stdout || '').slice(0, 200_000)
+  try {
+    for (const p of placesBefore) snapshot(p.installPath ?? null)
+    const r = run(exe, ['plugin', 'update', id, '--json'])
+    const j = jsonLine(r.stdout) ?? jsonLine(r.stderr)
+    if (j?.shownCommand) return { ok: false, confirm: { sha256: j.shownCommand.sha256, command: j.shownCommand.command ?? '' }, message: j.message ?? '' }
+    if (r.code !== 0) throw new Error(j?.message ?? (firstLine(r.stderr) || firstLine(r.stdout) || 'update failed'))
+    const moved = movedPlace(placesBefore, entriesOf(exe, id, run))
+    const before = moved?.before ?? null
+    const after = moved?.after ?? null
+    const { keep = null, hashes: oldHashes = {} } = (before && kept.get(before.installPath ?? null)) ?? {}
+    const newHashes = hashTree(after?.installPath)
+    const added = Object.keys(newHashes).filter(f => !(f in oldHashes))
+    const removed = Object.keys(oldHashes).filter(f => !(f in newHashes))
+    const changed = Object.keys(newHashes).filter(f => f in oldHashes && oldHashes[f] !== newHashes[f])
+    let diffText = ''
+    if (keep && after?.installPath && changed.length) {
+      const d = cli('git', ['diff', '--no-index', '--no-color', '--stat', '-p', keep, after.installPath], { timeout: 60_000 })
+      diffText = (d.stdout || '').slice(0, 200_000)
+    }
+    fs.mkdirSync(DIFFS(), { recursive: true })
+    const diffFile = path.join(DIFFS(), id.replace(/[^\w.-]/g, '_') + '.diff')
+    fs.writeFileSync(diffFile, diffText)
+    touch(id)
+    return { ok: true, id, from: String(before?.version ?? ''), to: String(after?.version ?? ''), added, removed, changed, diffFile, message: j?.message ?? firstLine(r.stdout), restart: true }
+  } finally {
+    for (const { keep } of kept.values()) {
+      if (!keep) continue
+      try {
+        fs.rmSync(keep, { recursive: true, force: true })
+      } catch {
+        // one copy that cannot be removed (in use) does not keep the others, nor hide what failed before
+      }
+    }
   }
-  if (keep) fs.rmSync(keep, { recursive: true, force: true })
-  fs.mkdirSync(DIFFS(), { recursive: true })
-  const diffFile = path.join(DIFFS(), id.replace(/[^\w.-]/g, '_') + '.diff')
-  fs.writeFileSync(diffFile, diffText)
-  touch(id)
-  return { ok: true, id, from: before.version, to: after?.version ?? '', added, removed, changed, diffFile, message: j?.message ?? firstLine(r.stdout), restart: true }
 }
 
 /** Uninstalls; with prune also dependencies nobody needs any more. */
@@ -338,7 +567,7 @@ export const BUILTINS = [
   { name: 'cc-plugin-sec-default', default: true, switchable: false, note: 'locked' },
 ]
 const BUILTIN_CACHE = () => path.join(HOME(), 'builtins.json')
-const userSettings = () => path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'settings.json')
+const userSettings = () => path.join(configDir(), 'settings.json')
 
 /** The built-in mods this build offers, with description and whether each is on. */
 export function builtins(exe, { refresh = false } = {}) {

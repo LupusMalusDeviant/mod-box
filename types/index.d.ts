@@ -25,10 +25,24 @@ export type SourcePlugin = {
   dir: string | null
 }
 
-/** A plugin installed as itself, as `box.mjs native list` reports it. */
+/** One place a native plugin is installed in: the user (all projects) or one project. */
+export type NativePlace = {
+  /** 'user', 'project', 'local', … as Claude Code reports it */
+  scope: string
+  /** the project's folder; null for the user */
+  project: string | null
+  version: string
+  /** as the place's settings file says it; null when that is not known */
+  enabled: boolean | null
+}
+
+/** A plugin installed as itself, as `box.mjs native list` reports it: one entry per plugin. */
 export type NativePlugin = {
   id: string
+  /** the highest version among its places */
   version: string
+  /** where it is installed; a list an earlier version stored has none */
+  places?: NativePlace[]
   enabled: boolean
   managed: boolean
   trusted: boolean

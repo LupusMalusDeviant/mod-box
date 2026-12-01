@@ -15,7 +15,7 @@ import { BAND_IDS } from './bands'
 import { HOOKS } from './hooks-table'
 import { CATALOG, GROUPS, PLUGIN, PROFILES, SETTINGS } from './catalog'
 import type { CatalogField, CatalogMod, Text as I18n } from './catalog'
-import type { NativeField, NativeInfo, NativePlugin, SourcePlugin, EnvCheck, HookError, ImportReport, Source, Tab, UpdateInfo, BuiltinMod, ModCatalog, CatalogHit } from '../types'
+import type { NativeField, NativeInfo, NativePlace, NativePlugin, SourcePlugin, EnvCheck, HookError, ImportReport, Source, Tab, UpdateInfo, BuiltinMod, ModCatalog, CatalogHit } from '../types'
 
 const PANE = 'mod-box-settings'
 // How Claude Code names this plugin's /config rows: <plugin>.<field>, for an installed plugin often
@@ -395,7 +395,7 @@ export const register: Register = (on, options) => {
     if (current === 'profiles') body = drawProfiles($, ui, rows, columns)
     else if (current === 'sources') body = <Box flexDirection="column">{await drawUpdates($, ui)}{await drawSources($, ui, columns)}</Box>
     else if (current === 'diag') body = <Box flexDirection="column">{await drawUsage($, ui)}{await drawDiagnosis($, ui)}</Box>
-    else body = drawMods($, ui, rows, await drawNotes($, ui), await read($, usage), await read($, expanded), columns, { ...(await here($, e.surface)), trusted, fresh: await read($, fresh) }, drawNativeCard($, ui, await read($, natives), await read($, nativeInfo), await read($, expanded), (await $.session.usage().catch(() => null))?.startedAt ?? 0, await read($, builtinMods)))
+    else body = drawMods($, ui, rows, await drawNotes($, ui), await read($, usage), await read($, expanded), columns, { ...(await here($, e.surface)), trusted, fresh: await read($, fresh), updatable: ((await read($, updates)) ?? []).filter(u => u.status === 'update').map(u => u.id) }, drawNativeCard($, ui, await read($, natives), await read($, nativeInfo), await read($, expanded), (await $.session.usage().catch(() => null))?.startedAt ?? 0, await read($, builtinMods)))
 
     const storedId = await activeProfileId($)
     const matches = (p: (typeof PROFILES)[number]) => profileSet(p, trusted, rows).every(([k, v]) => (rows.get(k)?.value === true) === v)
@@ -585,7 +585,7 @@ export function reachText(r: ReachInfo): string {
   return parts.length ? parts.join(' · ') : t('nur Anzeige und Hooks, kein Dateizugriff, keine Programme, kein Netz', 'display and hooks only: no files, no programs, no network')
 }
 
-function drawMods($: EngineInterface, ui: any, rows: Map<string, ConfigRow>, notes: unknown, used: Record<string, ModUsage>, open: string[], columns: number, env: Here & { trusted: string[]; fresh: string[] }, nativeCard: unknown = null) {
+function drawMods($: EngineInterface, ui: any, rows: Map<string, ConfigRow>, notes: unknown, used: Record<string, ModUsage>, open: string[], columns: number, env: Here & { trusted: string[]; fresh: string[]; updatable?: string[] }, nativeCard: unknown = null) {
   const { Box, Text, Button } = ui
   if (rows.size === 0) return <Text dimColor>{t('Keine Einstellungen gefunden. Ist die Mod Box aktiviert?', 'No settings found. Is the Mod Box enabled?')}</Text>
 
@@ -615,6 +615,7 @@ function drawMods($: EngineInterface, ui: any, rows: Map<string, ConfigRow>, not
             {m.costs ? <Text color="warning">{' 💰'}</Text> : null}
             {m.imported ? <Text>{isTrusted ? ' 📦' : ' 🔒'}</Text> : null}
             {isNew ? <Text color="claude" bold>{t('  neu', '  new')}</Text> : null}
+            {[m.id, ...(m.copies ?? [])].some(id => env.updatable?.includes(id)) ? <Text color="suggestion">{'  ⬆ Update'}</Text> : null}
             {issues.length ? <Text color="warning">{`  ⚠ ${tx(issues[0]!)}`}</Text> : null}
             {reachMarks(m.reach) ? <Text color={m.reach.network || m.reach.runs ? 'warning' : 'inactive'} dimColor>{`  ${reachMarks(m.reach)}`}</Text> : null}
             {m.commands.length ? <Text color="suggestion" dimColor>{`  ${m.commands[0]!.name.split(' ')[0]}`}</Text> : null}
@@ -1077,6 +1078,13 @@ async function loadNatives($: EngineInterface) {
     errors: Array.isArray(p.errors) ? p.errors.map(String) : [],
     changedAt: p.changedAt ? String(p.changedAt) : null,
     missing: p.missing === true,
+    places: (Array.isArray(p.places) ? (p.places as any[]) : []).map(place => ({
+      scope: String(place?.scope ?? ''),
+      project: place?.project ? String(place.project) : null,
+      version: String(place?.version ?? ''),
+      // true or false as the place's settings file says it; anything else is "not known"
+      enabled: typeof place?.enabled === 'boolean' ? (place.enabled as boolean) : null,
+    })),
   }))
   await update($, natives, () => list)
 }
@@ -1179,6 +1187,29 @@ async function installNative($: EngineInterface, src: Source, p: SourcePlugin) {
 
 const PART_LABEL: Record<string, [string, string]> = { Skills: ['Skills', 'skills'], Agents: ['Agents', 'agents'], Hooks: ['Hooks', 'hooks'], 'MCP servers': ['MCP-Server', 'MCP servers'], 'LSP servers': ['LSP-Server', 'LSP servers'] }
 
+// The same version: equal as runs of numbers ("1.0" and "1.0.0"), or the same text. As tools/native.mjs sameVersion.
+// The numbers stay runs of digits (leading zeros dropped), so one of any length compares exactly.
+const numbersOf = (v: string) => (/^v?\d+(\.\d+)+$/.test(v) ? v.replace(/^v/, '').split('.').map(n => n.replace(/^0+(?=\d)/, '')) : null)
+export const sameVersion = (a: string, b: string) => {
+  if (a === b) return true
+  const x = numbersOf(a)
+  const y = numbersOf(b)
+  if (x === null || y === null) return false
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? '0') !== (y[i] ?? '0')) return false
+  return true
+}
+
+// A place whose entry of Claude Code's is behind the plugin's version. An empty version says nothing.
+const isBehind = (p: NativePlugin, place: NativePlace) => place.version !== '' && !sameVersion(place.version, p.version)
+const isStale = (p: NativePlugin) => (p.places ?? []).some(place => isBehind(p, place))
+
+// "Nutzer · alle Projekte" or "Projekt · <folder name>": the last part of the path, whichever way it is written.
+const placeLabel = (place: NativePlace) => {
+  if (place.scope === 'user') return t('Nutzer · alle Projekte', 'User · all projects')
+  const folder = (place.project ?? '').split(/[\\/]/).filter(Boolean).pop()
+  return `${place.scope === 'project' ? t('Projekt', 'Project') : place.scope}${folder ? ` · ${folder}` : ''}`
+}
+
 function drawNativeCard($: EngineInterface, ui: any, list: NativePlugin[] | null, info: Record<string, NativeInfo>, open: string[], startedAt: number, builtins: BuiltinMod[] | null = null) {
   const { Box, Text, Button, Select, Input } = ui
   const managed = (list ?? []).filter(p => p.managed)
@@ -1189,16 +1220,24 @@ function drawNativeCard($: EngineInterface, ui: any, list: NativePlugin[] | null
     const [name, market] = p.id.split('@')
     const pending = !!p.changedAt && Date.parse(p.changedAt) > startedAt
     const inf = info[p.id]
+    const places = p.places ?? []
+    // The places are named as soon as there is more than one, or the one is not the user.
+    const showPlaces = places.length > 1 || (places.length === 1 && places[0]!.scope !== 'user')
+    // The dot is the place the switch works on (the user's); a place that differs from it says so. A place whose
+    // state is not known says nothing.
+    const stateOf = (place: NativePlace) => (typeof place.enabled !== 'boolean' || place.enabled === p.enabled ? '' : place.enabled ? t(' · an', ' · on') : t(' · aus', ' · off'))
     return (
       <Box key={`nat-${p.id}`} flexDirection="column" marginTop={isOpen ? 1 : 0} marginBottom={isOpen ? 1 : 0}>
         <Box flexDirection="row" alignItems="center" justifyContent="space-between">
-          <Box flexDirection="row" alignItems="center" flexShrink={1}>
+          <Box flexDirection="row" alignItems="center" flexShrink={1} flexWrap="wrap">
             <Button key={`nt-${p.id}`} plain onPress={() => void switchNative($, p)}>
               <Text color={p.enabled ? 'success' : 'inactive'}>{p.enabled ? '●' : '○'}</Text>
               {' '}
               <Text bold={p.enabled} color={p.enabled ? 'text' : 'inactive'}>{name}</Text>
             </Button>
             <Text color="inactive">{`@${market}${p.version ? ' ' + p.version : ''}`}</Text>
+            {places.length > 1 ? <Text color="inactive">{t(` · ${places.length} Orte`, ` · ${places.length} places`)}</Text> : null}
+            {isStale(p) ? <Text color="warning">{t(' · Eintrag veraltet', ' · stale entry')}</Text> : null}
             {!p.trusted ? <Text>{' 🔒'}</Text> : null}
             {p.tokens !== 'none' ? <Text color="warning">{' 💰'}</Text> : null}
             {pending ? <Text color="suggestion">{t('  ↻ nach Neustart', '  ↻ after restart')}</Text> : null}
@@ -1206,6 +1245,15 @@ function drawNativeCard($: EngineInterface, ui: any, list: NativePlugin[] | null
           </Box>
           <Button key={`nx-${p.id}`} label={isOpen ? '▾' : '⚙'} plain onPress={() => void toggleNative($, p.id)} />
         </Box>
+        {showPlaces
+          ? places.map((place, i) => (
+              <Box key={`npl-${p.id}-${i}`} flexDirection="row" paddingLeft={4} flexWrap="wrap">
+                <Text color="inactive">{placeLabel(place)}</Text>
+                {stateOf(place) ? <Text color={place.enabled ? 'success' : 'inactive'}>{stateOf(place)}</Text> : null}
+                {isBehind(p, place) ? <Text color="warning">{t(` (vermerkt ${place.version})`, ` (recorded ${place.version})`)}</Text> : null}
+              </Box>
+            ))
+          : null}
         {isOpen ? (
           <Box flexDirection="column" paddingLeft={2}>
             {!inf ? <Text color="inactive">{t('Lese Details …', 'Reading details …')}</Text> : null}
@@ -1289,8 +1337,9 @@ function drawNativeCard($: EngineInterface, ui: any, list: NativePlugin[] | null
         <Box flexDirection="column" marginTop={1}>
           <Text color="inactive">{t('Weitere installierte Plugins (nicht von der Box verwaltet):', 'Other installed plugins (not managed by the box):')}</Text>
           {others.map(p => (
-            <Box key={`no-${p.id}`} flexDirection="row" columnGap={2}>
+            <Box key={`no-${p.id}`} flexDirection="row" columnGap={2} flexWrap="wrap">
               <Text color={p.enabled ? 'text' : 'inactive'}>{`${p.enabled ? '●' : '○'} ${p.id}`}</Text>
+              {(p.places ?? []).length > 1 ? <Text color="inactive">{t(`· ${p.places!.length} Orte`, `· ${p.places!.length} places`)}</Text> : null}
               <Button key={`nad-${p.id}`} label={t('Verwalten', 'Manage')} plain onPress={() => void nativeRun($, ['adopt', p.id], t('Wird übernommen …', 'Taking it over …'))} />
             </Box>
           ))}
