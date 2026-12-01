@@ -11,6 +11,7 @@ import path from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { fixturePlugins } from './fixture-plugins.mjs'
+import { compareVersions, groupByPlugin } from './native.mjs'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 let tmp, env, market, exe
@@ -61,6 +62,45 @@ before(() => {
   claude(['plugin', 'marketplace', 'add', market])
 })
 after(() => fs.rmSync(tmp, { recursive: true, force: true }))
+
+// Contract 0004: one entry per plugin, its places beside it.
+describe('one entry per plugin', () => {
+  const entry = (scope, projectPath, version, more = {}) => ({ id: 'relay@mod-box', scope, projectPath, version, enabled: true, installPath: `/cache/${version}`, ...more })
+
+  test('three entries of one id become one, the user first, then by project', () => {
+    const out = groupByPlugin([
+      entry('project', 'X:\\w\\Werkbank', '0.5.0', { hasUserConfig: true }),
+      entry('user', undefined, '0.4.0', { errors: ['e1'] }),
+      entry('project', 'X:\\w\\Voynich', '0.4.0', { enabled: false, errors: ['e1', 'e2'] }),
+      { id: 'other@market', scope: 'user', version: '1.0.0', enabled: false },
+    ])
+    assert.equal(out.length, 2)
+    const relay = out.find(p => p.id === 'relay@mod-box')
+    assert.deepEqual(relay.places, [
+      { scope: 'user', project: null, version: '0.4.0', enabled: true },
+      { scope: 'project', project: 'X:\\w\\Voynich', version: '0.4.0', enabled: false },
+      { scope: 'project', project: 'X:\\w\\Werkbank', version: '0.5.0', enabled: true },
+    ])
+    assert.equal(relay.version, '0.5.0')
+    assert.equal(relay.installPath, '/cache/0.5.0')
+    assert.equal(relay.hasUserConfig, true)
+    assert.equal(relay.enabled, true)
+    assert.deepEqual(relay.errors, ['e1', 'e2'])
+    const other = out.find(p => p.id === 'other@market')
+    assert.equal(other.enabled, false)
+    assert.deepEqual(other.places, [{ scope: 'user', project: null, version: '1.0.0', enabled: false }])
+  })
+
+  test('the version is the highest as numbers: 0.10.0 beats 0.9.0, and any number beats what is none', () => {
+    assert.equal(compareVersions('0.10.0', '0.9.0'), 1)
+    assert.equal(compareVersions('0.9.0', '0.10.0'), -1)
+    assert.equal(compareVersions('1.0', '1.0.0'), 0)
+    assert.equal(compareVersions('1.0.0', 'unknown'), 1)
+    assert.equal(compareVersions('', '0.0.1'), -1)
+    assert.equal(compareVersions('abc', 'def'), 0)
+    assert.equal(groupByPlugin([entry('user', undefined, '0.9.0'), entry('project', '/a', '0.10.0'), entry('project', '/b', 'unknown')])[0].version, '0.10.0')
+  })
+})
 
 describe('native management', () => {
   test('install: installed, but off and untrusted until you decide', () => {

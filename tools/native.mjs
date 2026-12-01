@@ -62,7 +62,51 @@ function jsonLine(text) {
 
 const firstLine = s => String(s).trim().split('\n').filter(Boolean).pop() ?? ''
 
-/** All installed plugins as Claude Code reports them, plus what the box knows about each. */
+/** Versions as runs of numbers: 0.10.0 is above 0.9.0. What is no run of numbers is below every one that is. */
+export function compareVersions(a, b) {
+  const parts = v => (/^\d+(\.\d+)*$/.test(String(v)) ? String(v).split('.').map(Number) : null)
+  const x = parts(a)
+  const y = parts(b)
+  if (x === null || y === null) return x === null ? (y === null ? 0 : -1) : 1
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] ?? 0) - (y[i] ?? 0)
+    if (d !== 0) return d < 0 ? -1 : 1
+  }
+  return 0
+}
+
+/**
+ * Claude Code lists a plugin once per place it is installed in (the user, each project). One entry per plugin
+ * here, its places beside it: the user first, then the others by project. The version is the highest one;
+ * installPath and hasUserConfig come from the place that has it.
+ */
+export function groupByPlugin(installed) {
+  const byId = new Map()
+  for (const p of installed) {
+    if (!byId.has(p.id)) byId.set(p.id, [])
+    byId.get(p.id).push(p)
+  }
+  return [...byId.entries()].map(([id, entries]) => {
+    const places = entries
+      .map(p => ({ scope: String(p.scope ?? ''), project: p.projectPath ? String(p.projectPath) : null, version: String(p.version ?? ''), enabled: p.enabled === true }))
+      .sort((a, b) => Number(a.scope !== 'user') - Number(b.scope !== 'user') || String(a.project ?? '').localeCompare(String(b.project ?? '')))
+    const top = entries.reduce((best, p) => (compareVersions(p.version ?? '', best.version ?? '') > 0 ? p : best), entries[0])
+    const all = key => [...new Set(entries.flatMap(p => (p[key] ?? []).map(String)))]
+    return {
+      id,
+      version: String(top.version ?? ''),
+      scope: places[0]?.scope ?? null,
+      enabled: places.some(place => place.enabled),
+      installPath: top.installPath ?? null,
+      hasUserConfig: top.hasUserConfig === true,
+      errors: all('errors'),
+      notes: all('notes'),
+      places,
+    }
+  })
+}
+
+/** All installed plugins as Claude Code reports them, one entry per plugin, plus what the box knows about each. */
 export function list(exe, { self = 'mod-box' } = {}) {
   const r = cli(exe, ['plugin', 'list', '--json'])
   let installed = []
@@ -72,19 +116,19 @@ export function list(exe, { self = 'mod-box' } = {}) {
     throw new Error(`claude plugin list --json: ${firstLine(r.stderr) || firstLine(r.stdout)}`)
   }
   const reg = readRegistry()
-  const out = installed
-    .filter(p => !p.id.startsWith(self + '@'))
+  const out = groupByPlugin(installed.filter(p => !p.id.startsWith(self + '@')))
     .map(p => {
       const meta = reg.plugins[p.id] ?? null
       return {
         id: p.id,
-        version: p.version ?? '',
+        version: p.version,
         scope: p.scope,
-        enabled: p.enabled === true,
-        installPath: p.installPath ?? null,
-        hasUserConfig: p.hasUserConfig === true,
-        errors: (p.errors ?? []).map(String),
-        notes: (p.notes ?? []).map(String),
+        enabled: p.enabled,
+        installPath: p.installPath,
+        hasUserConfig: p.hasUserConfig,
+        errors: p.errors,
+        notes: p.notes,
+        places: p.places,
         managed: meta?.managed === true,
         trusted: meta?.trusted === true,
         group: meta?.group ?? 'native',
@@ -96,7 +140,7 @@ export function list(exe, { self = 'mod-box' } = {}) {
     })
   // Registry entries whose plugin is gone (uninstalled outside the box) are reported, not hidden.
   for (const [id, meta] of Object.entries(reg.plugins)) {
-    if (!out.some(p => p.id === id)) out.push({ id, version: '', scope: null, enabled: false, installPath: null, hasUserConfig: false, errors: ['not installed any more'], notes: [], managed: meta.managed === true, trusted: meta.trusted === true, group: meta.group ?? 'native', tokens: meta.tokens ?? 'none', compat: meta.compat ?? null, changedAt: meta.changedAt ?? null, source: meta.source ?? null, missing: true })
+    if (!out.some(p => p.id === id)) out.push({ id, version: '', scope: null, enabled: false, installPath: null, hasUserConfig: false, errors: ['not installed any more'], notes: [], managed: meta.managed === true, trusted: meta.trusted === true, group: meta.group ?? 'native', tokens: meta.tokens ?? 'none', compat: meta.compat ?? null, changedAt: meta.changedAt ?? null, source: meta.source ?? null, missing: true, places: [] })
   }
   return out
 }

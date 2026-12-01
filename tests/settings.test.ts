@@ -191,6 +191,10 @@ describe('Upstream updates', () => {
     await ui.press({ key: 'upd-check' })
     expect(await ui.find({ type: 'Text', text: /aaa1111 → bbb2222/ })).toBeDefined()
     expect(await ui.find({ key: 'upd-apply-filetree' })).toBeUndefined()
+    // the mod's own row says so too
+    await ui.press({ key: 'tab-mods' })
+    expect(await ui.find({ type: 'Text', text: /⬆ Update/ })).toBeDefined()
+    await ui.press({ key: 'tab-sources' })
     await ui.press({ key: 'upd-diff-blast-radius' })
     expect(opened).toContain('mod-box-diff')
     await ui.press({ key: 'upd-apply-blast-radius' })

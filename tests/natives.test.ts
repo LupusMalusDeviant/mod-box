@@ -10,7 +10,7 @@ const LIST = [
   { id: 'csharp-lsp@claude-plugins-official', version: '1.0.0', enabled: true, managed: false, trusted: false, group: 'native', tokens: 'none', hasUserConfig: false, errors: [], changedAt: null },
 ]
 
-function engine(on: any) {
+function engine(on: any, list: unknown[] = LIST) {
   mock.clock(on)
   mock.store(on)
   const calls: string[][] = []
@@ -36,7 +36,7 @@ function engine(on: any) {
     calls.push(argv)
     const [, , cmd, action] = argv
     let out: any = { ok: true }
-    if (cmd === 'native' && action === 'list') out = { ok: true, plugins: LIST }
+    if (cmd === 'native' && action === 'list') out = { ok: true, plugins: list }
     else if (cmd === 'native' && action === 'details') out = { ok: true, components: { Skills: { count: 2, names: ['a', 'b'] }, 'MCP servers': { count: 1, names: ['srv'] } }, tokens: { alwaysOn: '120' } }
     else if (cmd === 'native' && action === 'options')
       out = { ok: true, fields: [
@@ -61,6 +61,72 @@ async function open($: any) {
   await new Promise(done => (globalThis as any).setTimeout(done, 30))
   return $.ui.mount({ plugin: 'mod-box', surface: 'terminal', ...PANE })
 }
+
+// Contract 0004: Claude Code lists a plugin once per place; the window shows it once, its places below.
+describe('Natively managed plugins: one row per plugin', () => {
+  const base = { enabled: true, managed: true, trusted: true, group: 'native', tokens: 'none', hasUserConfig: false, errors: [], changedAt: null }
+  const RELAY = {
+    ...base,
+    id: 'relay@mod-box',
+    version: '0.5.0',
+    places: [
+      { scope: 'user', project: null, version: '0.4.0', enabled: true },
+      { scope: 'project', project: 'X:\\CodingAdventures2\\Voynich', version: '0.4.0', enabled: true },
+      { scope: 'project', project: '/home/me/Werkbank', version: '0.5.0', enabled: true },
+    ],
+  }
+  const SOLO = { ...base, id: 'solo@market', version: '1.0.0', places: [{ scope: 'user', project: null, version: '1.0.0', enabled: true }] }
+  const OLD = { ...base, id: 'old@market', version: '2.0.0' }
+  const EVEN = {
+    ...base,
+    id: 'even@market',
+    version: '1.0.0',
+    managed: false,
+    places: [
+      { scope: 'user', project: null, version: '1.0.0', enabled: true },
+      { scope: 'project', project: '/p/a', version: '1.0.0', enabled: true },
+    ],
+  }
+
+  test('three places: one row, "3 Orte", the stale entry named, one line per place', DE, async ($: any, on: any) => {
+    engine(on, [RELAY, SOLO])
+    const ui = await open($)
+    expect(await ui.find({ key: 'nt-relay@mod-box' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /· 3 Orte/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /Eintrag veraltet/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^Nutzer · alle Projekte$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^Projekt · Voynich$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^Projekt · Werkbank$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /\(vermerkt 0\.4\.0\)/ })).toBeDefined()
+    // the counter counts plugins, not entries
+    expect(await ui.find({ type: 'Text', text: /^2\/2$/ })).toBeDefined()
+  })
+
+  test('one place, the user: no place line and nothing added to the row', DE, async ($: any, on: any) => {
+    engine(on, [SOLO])
+    const ui = await open($)
+    expect(await ui.find({ key: 'nt-solo@market' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /Orte/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /Nutzer · alle Projekte/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /Eintrag veraltet/ })).toBeUndefined()
+  })
+
+  test('a list an earlier version stored has no places: it is drawn all the same', DE, async ($: any, on: any) => {
+    engine(on, [OLD])
+    const ui = await open($)
+    expect(await ui.find({ key: 'nt-old@market' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /Orte/ })).toBeUndefined()
+  })
+
+  test('places that agree are no stale entry; a plugin the box does not manage shows its count only', DE, async ($: any, on: any) => {
+    engine(on, [EVEN])
+    const ui = await open($)
+    expect(await ui.find({ key: 'nad-even@market' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /· 2 Orte/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /Eintrag veraltet/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /Nutzer · alle Projekte/ })).toBeUndefined()
+  })
+})
 
 describe('Natively managed plugins in the window', () => {
   test('managed and other installed plugins are listed', DE, async ($: any, on: any) => {
