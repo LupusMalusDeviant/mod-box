@@ -223,6 +223,32 @@ describe('Natively managed plugins: one row per plugin', () => {
     expect(await ui.find({ type: 'Text', text: /^ · (an|aus)$/ })).toBeUndefined()
   })
 
+  // The same from the state, as an earlier version stored it: the places are there, their state is not. The loader,
+  // which would turn that into null, does not run when there is a list already.
+  test('a stored place without a state names none either', DE, async ($: any, on: any) => {
+    const calls = engine(on, [])
+    const stored = { ...base, id: 'stored@market', version: '1.0.0', enabled: true, places: [{ scope: 'user', project: null, version: '1.0.0' }, { scope: 'project', project: '/p/Werkbank', version: '1.0.0' }] }
+    const held = new Map<string, unknown>([['mb_natives', [stored]]])
+    on('state.get', (_$: any, e: any) => ({ value: { value: held.get(e.key), version: 0 } }))
+    on('state.set', (_$: any, e: any) => {
+      held.set(e.key, e.value)
+      return { value: { isSet: true, version: 1 } }
+    })
+    const ui = await open($)
+    expect(calls.some(c => c[2] === 'native' && c[3] === 'list')).toBe(false)
+    expect(await ui.find({ type: 'Text', text: /^Projekt · Werkbank$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^ · (an|aus)$/ })).toBeUndefined()
+  })
+
+  // The window compares versions as the tool does: as runs of digits, not as floating-point numbers.
+  test('versions are compared digit by digit: 2^53 and 2^53 + 1 differ, leading zeros do not', DE, async ($: any, on: any) => {
+    const two = (id: string, a: string, b: string) => ({ ...base, id, version: a, places: [{ scope: 'user', project: null, version: a, enabled: true }, { scope: 'project', project: `/p/${id.split('@')[0]}`, version: b, enabled: true }] })
+    engine(on, [two('big@market', '1.9007199254740993', '1.9007199254740992'), two('zeros@market', '1.2', '1.02.0')])
+    const ui = await open($)
+    expect(await ui.find({ type: 'Text', text: /\(vermerkt 1\.9007199254740992\)/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /\(vermerkt 1\.02\.0\)/ })).toBeUndefined()
+  })
+
   // 40 columns are about 320 pixels. The row is allowed to wrap, and nothing of it is left out.
   test('narrow: the row of a plugin the box does not manage wraps and keeps its parts', DE, async ($: any, on: any) => {
     engine(on, [{ ...EVEN, id: 'a-rather-long-plugin-name@claude-plugins-official' }])

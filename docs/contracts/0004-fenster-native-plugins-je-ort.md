@@ -25,7 +25,7 @@ Reihenfolge: zuerst `user`, dann die übrigen nach `project` sortiert.
 {
   "id": "relay@mod-box",
   "version": "0.5.0",          // die höchste Version unter den Orten
-  "enabled": true,             // der Zustand beim Nutzer; ohne ihn: wahr, wenn ein Ort eingeschaltet ist (G2)
+  "enabled": true,             // der Zustand beim Nutzer; ohne ihn oder ist er dort unbekannt: wahr, wenn ein Ort eingeschaltet ist (G2)
   "places": [                  // enabled je Ort aus dessen Einstellungsdatei, null wenn unbekannt (G1)
     { "scope": "user",    "project": null,                              "version": "0.4.0", "enabled": true },
     { "scope": "project", "project": "X:\\CodingAdventures2\\Voynich",  "version": "0.4.0", "enabled": true },
@@ -152,7 +152,7 @@ abgeschotteten Konfigurationsordner nachgestellt (ein Plugin beim Nutzer und in 
 | G8 | Die Zahlen einer Version werden als Ziffernfolgen verglichen (führende Nullen ab, dann Länge, dann Text), im Werkzeug und im Fenster; keine Umwandlung in Gleitkommazahlen. | F4, F5 |
 
 Tests zusätzlich: G1 und G2 mit Einstellungsdateien in einem Wegwerf-Ordner (Nutzer aus, Projekt an, und
-umgekehrt); G3 und G4 an den Argumenten, die an die CLI gehen; G5 am Zeitstempel im Register; G6 an `update()`
+umgekehrt); G3 und G4 mit der echten CLI an zwei Orten (welche Einstellungsdatei sich ändert); G5 am Zeitstempel im Register; G6 an `update()`
 mit einer nachgebauten CLI: nichts bewegt, Ort dazugekommen, Ort weggefallen, zwei bewegt, nur die Schreibweise
 geändert; G7 mit einem toten Symlink in einer Projektkopie (wo das Betriebssystem Symlinks erlaubt); G8 mit zwei
 Zahlen jenseits von 2^53. Der Fenstertest zum geteilten Zustand prüft auch den Punkt; die Zeile „Weitere
@@ -160,6 +160,31 @@ installierte Plugins“ wird bei 40 Spalten geprüft.
 
 Nicht gemessen und nicht Teil des Nachtrags: der Ort `local`, und welchen Ort `claude plugin update` ohne
 `--scope` bewegt.
+
+## 6c. Nachtrag 3: aus dem Review des Commits `241c4ee` (1. Dezember 2026)
+
+**Status: abgenommen am 1. Dezember 2026.**
+
+Das Review (Agy, gemini-4-neon-high, nur gelesen, nichts ausgeführt) hat einen hohen, vier mittlere und drei
+niedrige Befunde geliefert; der Nutzer hat entschieden: „Befunde beheben“.
+
+Was schon nach Nachtrag 2 galt und nur nicht erfüllt war, ist ohne neue Festlegung behoben: der Schnappschuss
+kopiert nur Ordner und gewöhnliche Dateien und prüft `.git`/`node_modules` nur innerhalb des Plugins (G7), jede
+temporäre Kopie wird für sich entfernt (G7), ein Ort ohne Zustand in einer gespeicherten Liste nennt keinen (G1),
+und die Tests an `update()` mit einer nachgebauten CLI, die Nachtrag 2 nennt, sind nachgeholt. Dort hatte nur ein
+Test mit der echten CLI gestanden, in dem beide Orte gleich alt waren.
+
+Neu festzulegen:
+
+| Nr. | Festlegung | Ersetzt / betrifft |
+|---|---|---|
+| H1 | `native install` installiert mit `--scope user` und schaltet das frisch installierte Plugin mit `--scope user` aus. Ohne das träfe das Ausschalten das Projekt, wenn der Befehl in einem Projekt läuft, in dem das Plugin schon installiert ist, und das unvertraute Plugin bliebe beim Nutzer an. | G3, `install()` |
+| H2 | `native enable/disable` für ein Plugin, das Claude Code gar nicht listet, endet mit dem Fehler „nicht installiert“ statt mit „war schon so“. Eine Liste ohne `places` aus einem älteren Zustand gilt weiter als schaltbar; eine leere nicht. | G4, `setEnabled`, `hasUserPlace` |
+| H3 | Eine Einstellungsdatei wird nur gelesen, wenn der Projektpfad absolut ist, sie eine gewöhnliche Datei ist und höchstens 1 MiB gross; ein BOM am Anfang wird übergangen. Sonst ist der Zustand `null`. | G1, `placeEnabled` |
+
+Tests zusätzlich: H1 mit der echten CLI aus einem Projekt heraus, in dem das Plugin schon installiert und an ist
+(danach: Projekt unverändert an, Nutzer aus); H2 mit einer unbekannten ID; H3 mit einer Datei mit BOM, einer zu
+grossen Datei, einem Ordner an der Stelle der Datei und einem relativen Projektpfad.
 
 ## 7. Nicht Teil dieses Vertrags
 

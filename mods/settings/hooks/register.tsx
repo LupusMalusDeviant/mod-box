@@ -1225,7 +1225,7 @@ function drawNativeCard($: EngineInterface, ui: any, list: NativePlugin[] | null
     const showPlaces = places.length > 1 || (places.length === 1 && places[0]!.scope !== 'user')
     // The dot is the place the switch works on (the user's); a place that differs from it says so. A place whose
     // state is not known says nothing.
-    const stateOf = (place: NativePlace) => (place.enabled === null || place.enabled === p.enabled ? '' : place.enabled ? t(' · an', ' · on') : t(' · aus', ' · off'))
+    const stateOf = (place: NativePlace) => (typeof place.enabled !== 'boolean' || place.enabled === p.enabled ? '' : place.enabled ? t(' · an', ' · on') : t(' · aus', ' · off'))
     return (
       <Box key={`nat-${p.id}`} flexDirection="column" marginTop={isOpen ? 1 : 0} marginBottom={isOpen ? 1 : 0}>
         <Box flexDirection="row" alignItems="center" justifyContent="space-between">

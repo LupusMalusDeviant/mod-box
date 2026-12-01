@@ -8,10 +8,10 @@ import { execFileSync, execSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { after, before, describe, test } from 'node:test'
+import { after, afterEach, before, beforeEach, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { fixturePlugins } from './fixture-plugins.mjs'
-import { compareVersions, groupByPlugin, hashTree, inPlaceOrder, movedPlace, placeEnabled, sameVersion, switchByProfile } from './native.mjs'
+import { compareVersions, groupByPlugin, hashTree, inPlaceOrder, movedPlace, placeEnabled, sameVersion, switchByProfile, update } from './native.mjs'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 let tmp, env, market, exe
@@ -193,6 +193,40 @@ describe('one entry per plugin', () => {
       ])[0]
       assert.equal(p.enabled, false)
       assert.deepEqual(p.places.map(place => place.enabled), [false, true])
+      // and the other way round: on for the user, off in the project
+      write(path.join(dir, 'cfg', 'settings.json'), { 'a@m': true })
+      write(path.join(project, '.claude', 'settings.json'), { 'a@m': false })
+      const q = groupByPlugin([
+        { id: 'a@m', scope: 'project', projectPath: project, version: '1.0.0', enabled: false },
+        { id: 'a@m', scope: 'user', version: '1.0.0', enabled: false },
+      ])[0]
+      assert.equal(q.enabled, true)
+      assert.deepEqual(q.places.map(place => [place.scope, place.enabled]), [['user', true], ['project', false]])
+      // a byte order mark in front (as Windows PowerShell writes it) is passed over
+      const marked = path.join(dir, 'marked')
+      fs.mkdirSync(path.join(marked, '.claude'), { recursive: true })
+      fs.writeFileSync(path.join(marked, '.claude', 'settings.json'), '﻿' + JSON.stringify({ enabledPlugins: { 'a@m': true } }))
+      assert.equal(placeEnabled('a@m', 'project', marked), true)
+      // more than 1 MiB is not read, though what it says is plain
+      const huge = path.join(dir, 'huge')
+      fs.mkdirSync(path.join(huge, '.claude'), { recursive: true })
+      fs.writeFileSync(path.join(huge, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { 'a@m': true }, pad: 'x'.repeat(1024 * 1024) }))
+      assert.equal(placeEnabled('a@m', 'project', huge), null)
+      // a folder where the file should be
+      const odd = path.join(dir, 'odd')
+      fs.mkdirSync(path.join(odd, '.claude', 'settings.json'), { recursive: true })
+      assert.equal(placeEnabled('a@m', 'project', odd), null)
+      // a relative project path is not read against the folder the tool runs in
+      const cwd = process.cwd()
+      process.chdir(dir)
+      try {
+        assert.equal(placeEnabled('a@m', 'project', 'proj'), null)
+        assert.equal(placeEnabled('a@m', 'project', path.resolve('proj')), false)
+      } finally {
+        process.chdir(cwd)
+      }
+      // a name every object has is no entry
+      assert.equal(placeEnabled('constructor', 'user', null), null)
     } finally {
       if (old === undefined) delete process.env.CLAUDE_CONFIG_DIR
       else process.env.CLAUDE_CONFIG_DIR = old
@@ -286,6 +320,124 @@ describe('one entry per plugin', () => {
     )
     assert.deepEqual(changes, [{ id: 'a@m', enabled: false }])
     assert.deepEqual(calls, [['a@m', false], ['stuck@m', false]])
+  })
+})
+
+// Contract 0004, Nachtrag 2, G6 and G7: update() itself, with a function standing in for Claude Code. It lists
+// the places as they were until the update ran, and as they are after.
+describe('native update, one place before and after', () => {
+  const ID = 'p@m'
+  let dir, oldHome, left
+  const copies = () => fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('mbx-old-')).sort()
+  const folder = (name, files) => {
+    const d = path.join(dir, name)
+    for (const [f, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true })
+      fs.writeFileSync(path.join(d, f), text)
+    }
+    return d
+  }
+  const place = (scope, projectPath, version, installPath) => ({ id: ID, scope, projectPath, version, installPath })
+  const standIn = (was, now, { fail = false, brokenList = false } = {}) => {
+    let done = false
+    return (_exe, args) => {
+      if (args[1] === 'list') return { code: 0, stdout: done && brokenList ? 'not json' : JSON.stringify([...(done ? now : was), { id: 'other@m', scope: 'user', version: '9.0.0' }]), stderr: '' }
+      if (args[1] === 'update' && fail) return { code: 1, stdout: '', stderr: 'no network' }
+      if (args[1] === 'update') {
+        done = true
+        return { code: 0, stdout: JSON.stringify({ message: 'updated' }), stderr: '' }
+      }
+      throw new Error('unexpected: ' + args.join(' '))
+    }
+  }
+  const run = (was, now, more) => update('claude', ID, { run: standIn(was, now, more) })
+  let u1, u2, pr
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbu-'))
+    oldHome = process.env.MODBOX_HOME
+    process.env.MODBOX_HOME = path.join(dir, 'mb')
+    left = copies()
+    // the user's copy before and after, and a project's copy with files of its own
+    u1 = folder('u1', { 'a.txt': 'one\n', 'gone.txt': 'x\n', 'sub/same.txt': 's\n' })
+    u2 = folder('u2', { 'a.txt': 'two\n', 'new.txt': 'n\n', 'sub/same.txt': 's\n' })
+    pr = folder('pr', { 'a.txt': 'project\n', 'only-project.txt': 'y\n', 'node_modules/dep/x.js': 'x\n' })
+  })
+  afterEach(() => {
+    if (oldHome === undefined) delete process.env.MODBOX_HOME
+    else process.env.MODBOX_HOME = oldHome
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  test('the user\'s place moved, a project holds the highest version: the user\'s own files are compared', () => {
+    const r = run([place('user', undefined, '0.4.0', u1), place('project', '/w', '0.9.0', pr)], [place('user', undefined, '0.6.0', u2), place('project', '/w', '0.9.0', pr)])
+    assert.deepEqual([r.ok, r.from, r.to], [true, '0.4.0', '0.6.0'])
+    assert.deepEqual([r.added, r.removed, r.changed], [['new.txt'], ['gone.txt'], ['a.txt']])
+    const diff = fs.readFileSync(r.diffFile, 'utf8')
+    assert.match(diff, /-one/)
+    assert.match(diff, /\+two/)
+    assert.doesNotMatch(diff, /project/)
+    assert.deepEqual(copies(), left)
+  })
+
+  test('a place appeared: it has no before, everything in it is added, nothing is removed', () => {
+    const r = run([place('project', '/w', '0.5.0', pr)], [place('user', undefined, '0.6.0', u2), place('project', '/w', '0.5.0', pr)])
+    assert.deepEqual([r.from, r.to], ['', '0.6.0'])
+    assert.deepEqual([r.added.sort(), r.removed, r.changed], [['a.txt', 'new.txt', 'sub/same.txt'], [], []])
+    assert.deepEqual(copies(), left)
+  })
+
+  test('a place only went away, or nothing moved: what is left is compared with itself', () => {
+    for (const was of [[place('user', undefined, '0.6.0', u1), place('project', '/w', '0.5.0', pr)], [place('project', '/w', '0.5.0', pr)]]) {
+      const r = run(was, [place('project', '/w', '0.5.0', pr)])
+      assert.deepEqual([r.from, r.to], ['0.5.0', '0.5.0'])
+      assert.deepEqual([r.added, r.removed, r.changed], [[], [], []])
+    }
+    assert.deepEqual(copies(), left)
+  })
+
+  test('links in the copy of another place do not stop the update, and are not followed', t => {
+    const outside = folder('outside', { 'secret.txt': 'secret\n' })
+    let made = 0
+    // a link to a folder: a junction on Windows, which needs no special right
+    for (const [target, name, type] of [[outside, 'linked', 'junction'], [path.join(dir, 'nowhere.txt'), 'dead', 'file']]) {
+      try {
+        fs.symlinkSync(target, path.join(pr, name), type)
+        made++
+      } catch {
+        // not allowed here
+      }
+    }
+    if (!made) {
+      t.skip('no links here')
+      return
+    }
+    const tree = hashTree(pr)
+    assert.ok(!Object.keys(tree).some(f => f.includes('secret')), JSON.stringify(Object.keys(tree)))
+    assert.match(tree.linked ?? '', /^link:/)
+    const r = run([place('user', undefined, '0.4.0', u1), place('project', '/w', '0.9.0', pr)], [place('user', undefined, '0.6.0', u2), place('project', '/w', '0.9.0', pr)])
+    assert.deepEqual([r.ok, r.from, r.to], [true, '0.4.0', '0.6.0'])
+    assert.deepEqual(copies(), left)
+  })
+
+  test('the temporary copies are removed when the update fails, and when the list after it does', () => {
+    const was = [place('user', undefined, '0.4.0', u1), place('project', '/w', '0.9.0', pr)]
+    assert.throws(() => run(was, was, { fail: true }), /no network/)
+    assert.deepEqual(copies(), left)
+    assert.throws(() => run(was, was, { brokenList: true }), /plugin list/)
+    assert.deepEqual(copies(), left)
+  })
+
+  test('the folder of a plugin under a folder called node_modules is copied all the same', () => {
+    const old = folder('node_modules/host/old', { 'a.txt': 'one\n' })
+    const fresh = folder('node_modules/host/new', { 'a.txt': 'two\n' })
+    const r = run([place('user', undefined, '1.0.0', old)], [place('user', undefined, '1.1.0', fresh)])
+    assert.deepEqual(r.changed, ['a.txt'])
+    assert.match(fs.readFileSync(r.diffFile, 'utf8'), /-one/)
+  })
+
+  test('a plugin that is not installed is not updated', () => {
+    assert.throws(() => run([], []), /not installed/)
   })
 })
 
@@ -425,6 +577,31 @@ describe('native management', () => {
       }
       assert.deepEqual([userState(), projectState()], [undefined, true])
       claude(['plugin', 'uninstall', ID, '--scope', 'project'], project)
+    })
+
+    // Nachtrag 3, H1: the plugin is on in the project already, and the box installs it from inside that project.
+    test('install from inside a project that has the plugin: installed and off for the user, the project untouched', () => {
+      const NEW = 'fx-plain@modbox-fixtures'
+      const state = file => JSON.parse(fs.readFileSync(file, 'utf8')).enabledPlugins?.[NEW]
+      const both = () => [state(path.join(env.CLAUDE_CONFIG_DIR, 'settings.json')), state(path.join(project, '.claude', 'settings.json'))]
+      claude(['plugin', 'install', NEW, '--scope', 'project'], project)
+      assert.deepEqual(both(), [undefined, true])
+      const r = box(['native', 'install', NEW], undefined, project)
+      assert.equal(r.ok, true, r.error)
+      assert.deepEqual(both(), [false, true])
+      const p = box(['native', 'list'], undefined, project).plugins.find(x => x.id === NEW)
+      assert.deepEqual([p.enabled, p.trusted, p.places.map(place => place.scope)], [false, false, ['user', 'project']])
+      assert.equal(box(['native', 'uninstall', NEW]).ok, true)
+      claude(['plugin', 'uninstall', NEW, '--scope', 'project'], project)
+    })
+
+    // H2: Claude Code answers "already disabled at user scope" for a plugin it has never heard of.
+    test('a plugin that is installed nowhere is not switched', () => {
+      for (const action of ['disable', 'enable']) {
+        const r = box(['native', action, 'fx-nowhere@modbox-fixtures'])
+        assert.equal(r.ok, false)
+        assert.match(String(r.error), /not installed/)
+      }
     })
   })
 
