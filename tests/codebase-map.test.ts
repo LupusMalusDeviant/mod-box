@@ -239,11 +239,32 @@ describe('Codebase Map: features in the prompt', () => {
     expect(featureSuggestions(bad, '@', 'en').map(r => r.text)).toEqual(['@docs/blueprints/storage.md'])
     expect(mentionHint(bad, 'src/auth/login.ts', 'en')).toBe(null)
     expect(mentionHint(bad, 'src/store/disk.ts', 'en')).toMatch(/Blueprint: docs\/blueprints\/storage\.md/)
-    for (const dir of ['../..', 'src', 'docs/blueprints/../..', '']) {
-      const map = { ...MAP, dir }
+    for (const slug of ['foo..bar', '.hidden', '-bad', 'a\\b', 'sub/x', '', 7, null]) {
+      const map = { ...MAP, features: [{ ...MAP.features[0]!, slug }, MAP.features[1]!] } as unknown as MapData
+      expect(featureSuggestions(map, '@', 'en').map(r => r.text)).toEqual(['@docs/blueprints/storage.md'])
+      expect(mentionHint(map, 'src/auth/login.ts', 'en')).toBe(null)
+    }
+    for (const dir of ['../..', 'src', 'docs/blueprints/../..', '', 'docs\\blueprints', 'docs/blueprints/', 7, null]) {
+      const map = { ...MAP, dir } as unknown as MapData
       expect(featureSuggestions(map, '@au', 'en')[0]!.text).toBe('@docs/blueprints/auth.md')
       expect(mentionHint(map, 'src/auth/login.ts', 'en')).toMatch(/Blueprint: docs\/blueprints\/auth\.md/)
     }
+  })
+
+  test('a feature whose slug is a path takes no file from another and is not named as a dependency', () => {
+    const thief = { slug: '../../secret', name: 'Thief', summary: '', files: ['src/store/disk.ts'], deps: [], globs: [], role: 'domain' as const }
+    const map = { ...MAP, features: [{ ...MAP.features[0]!, deps: ['storage', '../../secret'] }, MAP.features[1]!, thief] }
+    // the exact file would belong to the thief, were it counted
+    expect(mentionHint(map, 'src/store/disk.ts', 'en')).toMatch(/feature "Storage".*Blueprint: docs\/blueprints\/storage\.md/)
+    const line = mentionHint(map, 'src/auth/login.ts', 'en')
+    expect(line).toMatch(/Depends on: storage\./)
+    expect(line).not.toMatch(/secret/)
+  })
+
+  test('@ finds a feature by its slug in any case', () => {
+    const map = { ...MAP, features: [{ ...MAP.features[0]!, slug: 'AuthAPI', name: 'Login' }, MAP.features[1]!] }
+    expect(featureSuggestions(map, '@auth', 'en').map(r => r.text)).toEqual(['@docs/blueprints/AuthAPI.md'])
+    expect(featureSuggestions(map, '@AUTH', 'en').map(r => r.text)).toEqual(['@docs/blueprints/AuthAPI.md'])
   })
 
   // The blueprint file is itself a file of a feature here: only the exception keeps the line away.

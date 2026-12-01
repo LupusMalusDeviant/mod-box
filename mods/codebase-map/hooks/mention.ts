@@ -20,7 +20,8 @@ const dirOf = (map: MapData) => {
   return typeof dir === 'string' && dir.toLowerCase() === BLUEPRINT_DIR ? dir : BLUEPRINT_DIR
 }
 
-export const blueprintPath = (map: MapData, slug: string) => `${dirOf(map)}/${slug}.md`
+// Not exported: every caller here has checked the slug first.
+const blueprintPath = (map: MapData, slug: string) => `${dirOf(map)}/${slug}.md`
 
 /** Typeahead rows for a token like "@auth": the features whose name or slug contains the rest. */
 export function featureSuggestions(map: MapData, token: string, lang: Lang) {
@@ -30,7 +31,7 @@ export function featureSuggestions(map: MapData, token: string, lang: Lang) {
   if (/[/\\.]/.test(q)) return []
   return map.features
     .filter(f => isSlug(f.slug))
-    .filter(f => q === '' ||f.name.toLowerCase().includes(q) || f.slug.includes(q))
+    .filter(f => q === '' || f.name.toLowerCase().includes(q) || f.slug.toLowerCase().includes(q))
     .sort((a, b) => Number(!a.name.toLowerCase().startsWith(q)) - Number(!b.name.toLowerCase().startsWith(q)) || a.name.localeCompare(b.name))
     .slice(0, MAX_SUGGESTIONS)
     .map(f => ({
@@ -44,9 +45,13 @@ export function featureSuggestions(map: MapData, token: string, lang: Lang) {
 export function mentionHint(map: MapData, rel: string, lang: Lang): string | null {
   // also "Docs/blueprints": the folder is found in whatever case it has in the repo
   if (rel.toLowerCase().startsWith(`${BLUEPRINT_DIR}/`)) return null
-  const slug = featureOf(map, rel)
-  const f = slug === null ? undefined : map.features.find(one => one.slug === slug)
-  if (!f || !isSlug(f.slug)) return null
+  // Only features with a slug that is a file name take part: one without neither gets the line nor takes a file
+  // away from a feature that has one, nor is it named as a dependency.
+  const features = map.features.filter(one => isSlug(one.slug))
+  const slug = featureOf({ ...map, features }, rel)
+  const found = slug === null ? undefined : features.find(one => one.slug === slug)
+  if (!found) return null
+  const f = { ...found, deps: found.deps.filter(isSlug) }
   const deps = f.deps.length ? (lang === 'de' ? ` Hängt ab von: ${f.deps.join(', ')}.` : ` Depends on: ${f.deps.join(', ')}.`) : ''
   return lang === 'de'
     ? `[Codebase Map] ${rel} gehört zum Feature „${f.name}“${f.summary ? `: ${f.summary}` : ''}.${deps} Blueprint: ${blueprintPath(map, f.slug)} (vor größeren Änderungen lesen).`

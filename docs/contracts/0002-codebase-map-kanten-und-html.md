@@ -750,6 +750,8 @@ Ort der Änderung, nach Abschnitt 1: N83 entsteht im Original-Repo `codebase-map
 
 N46 bleibt, wie es ist: der Hinweistext der Pane selbst nennt weiter `docs/blueprints/<slug>.md`.
 
+Tests: der Box-Test zu `Docs/blueprints` prüft zusätzlich, dass der zu `@al` vorgeschlagene Pfad im nachgebildeten Dateisystem des Tests eine Datei ist, und dass die Hinweiszeile denselben Pfad nennt. Im Original prüft ein Test, dass `dir` die gefundene Schreibweise trägt, und einer, dass es im Regelfall `docs/blueprints` ist.
+
 #### Ergänzung aus dem Codex-Review des Upstream-Commits `b36e423` (30. November 2026)
 
 **Status: abgenommen am 1. Dezember 2026.**
@@ -793,7 +795,16 @@ Präzisierung (Befund 5): der Box-Test zu `Docs/blueprints` prüft, dass der vor
 
 Tests in der Box: einer zu N86 (Slug mit Pfad, fremdes `dir`); und die Zusicherung, dass ein erwähnter Blueprint selbst keine Hinweiszeile bekommt, läuft jetzt gegen eine Karte, in der die Blueprint-Datei einem Feature zugeordnet ist (Befund 4).
 
-Tests: der Box-Test zu `Docs/blueprints` prüft zusätzlich, dass der zu `@al` vorgeschlagene Pfad eine Datei ist, die es gibt, und dass die Hinweiszeile denselben Pfad nennt. Im Original prüft ein Test, dass `dir` die gefundene Schreibweise trägt, und einer, dass es im Regelfall `docs/blueprints` ist.
+#### Aus dem Review des Box-Commits `6ee2d78` (1. Dezember 2026)
+
+Das Review (Agy, gemini-4-neon-high, auf Wunsch des Nutzers statt Codex) hat keinen hohen, einen mittleren und fünf niedrige Befunde geliefert; der Nutzer hat entschieden: „Ja, wie empfohlen vorgehen“ (Befunde 2 bis 6 beheben, Befund 1 als Grenze). Keine neue Festlegung: die Korrekturen setzen N86 vollständig um.
+
+- Befund 2, behoben: ein Feature mit ungültigem Slug nimmt in `mention.ts` an nichts mehr teil. Es nimmt einem gültigen Feature keine Datei weg und wird in „Hängt ab von“ nicht genannt.
+- Befund 3, behoben: `@feature` vergleicht den Slug ohne Rücksicht auf Gross und Klein, wie den Namen. Ein Slug `AuthAPI` wird über `@auth` gefunden.
+- Befund 4, behoben: `blueprintPath` ist nicht mehr exportiert; aufgerufen wird sie nur nach der Prüfung des Slugs.
+- Befund 5, behoben: der Test zu N86 prüft weitere Slugs (`foo..bar`, `.hidden`, `-bad`, `a\b`, leer, kein Text) und Ordner (`docs\blueprints`, `docs/blueprints/`, kein Text).
+- Befund 6, behoben: der Absatz „Tests“ des Nachtrags steht wieder vor den Ergänzungen, mit der Präzisierung aus Befund 5 des vorigen Reviews.
+- Grenze (Befund 1, angenommen): `mention.ts` prüft an einer Karte aus dem Zustand den Slug und den Ordner, nicht ihre übrige Form. Eine Karte, deren `features`, `name`, `deps`, `files` oder `globs` nicht die Form des Typvertrags haben, lässt den Prompt-Hook scheitern, bis die Karte neu geladen ist. Den Zustand schreibt nur die Mod selbst.
 
 ---
 
