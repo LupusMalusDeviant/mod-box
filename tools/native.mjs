@@ -62,23 +62,54 @@ function jsonLine(text) {
 
 const firstLine = s => String(s).trim().split('\n').filter(Boolean).pop() ?? ''
 
-/** Versions as runs of numbers: 0.10.0 is above 0.9.0. What is no run of numbers is below every one that is. */
+// A version as Claude Code reports it has one of four ranks, the higher one wins:
+//   3  a run of numbers with at least one dot, a leading v allowed: 0.5.0, v2.1
+//   2  any other text: a commit hash (also one of digits only), 1.0.0-rc.1
+//   1  "unknown"
+//   0  empty
+const numbersOf = v => (/^v?\d+(\.\d+)+$/.test(String(v)) ? String(v).replace(/^v/, '').split('.').map(Number) : null)
+const rankOf = v => (numbersOf(v) ? 3 : String(v ?? '') === '' ? 0 : String(v) === 'unknown' ? 1 : 2)
+
+/** Which version is higher: 1, -1, or 0 when neither is. Runs of numbers compare as numbers: 0.10.0 is above 0.9.0. */
 export function compareVersions(a, b) {
-  const parts = v => (/^\d+(\.\d+)*$/.test(String(v)) ? String(v).split('.').map(Number) : null)
-  const x = parts(a)
-  const y = parts(b)
-  if (x === null || y === null) return x === null ? (y === null ? 0 : -1) : 1
+  const d = rankOf(a) - rankOf(b)
+  if (d !== 0) return d < 0 ? -1 : 1
+  const x = numbersOf(a)
+  const y = numbersOf(b)
+  if (x === null || y === null) return 0
   for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    const d = (x[i] ?? 0) - (y[i] ?? 0)
-    if (d !== 0) return d < 0 ? -1 : 1
+    const step = (x[i] ?? 0) - (y[i] ?? 0)
+    if (step !== 0) return step < 0 ? -1 : 1
   }
   return 0
+}
+
+/** The same version: equal as runs of numbers (1.0 and 1.0.0), or the same text. Two commit hashes are not. */
+export function sameVersion(a, b) {
+  return String(a ?? '') === String(b ?? '') || (numbersOf(a) !== null && numbersOf(b) !== null && compareVersions(a, b) === 0)
+}
+
+// The places of one plugin in their fixed order: the user first, then by project path character by character
+// (not by the system's language), and for one path project before local before anything else.
+const SCOPE_ORDER = ['project', 'local']
+const scopeRank = scope => (SCOPE_ORDER.includes(scope) ? SCOPE_ORDER.indexOf(scope) : SCOPE_ORDER.length)
+const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+/** The entries of one plugin as Claude Code lists them, in the order of its places. */
+export function inPlaceOrder(entries) {
+  return [...entries].sort(
+    (a, b) =>
+      Number(a.scope !== 'user') - Number(b.scope !== 'user') ||
+      byText(String(a.projectPath ?? ''), String(b.projectPath ?? '')) ||
+      scopeRank(String(a.scope ?? '')) - scopeRank(String(b.scope ?? '')) ||
+      byText(String(a.scope ?? ''), String(b.scope ?? '')),
+  )
 }
 
 /**
  * Claude Code lists a plugin once per place it is installed in (the user, each project). One entry per plugin
  * here, its places beside it: the user first, then the others by project. The version is the highest one;
- * installPath and hasUserConfig come from the place that has it.
+ * installPath and hasUserConfig come from the place that has it. `enabled` is what the switch works on: the
+ * user's place where there is one (enable and disable go there), otherwise whether any place is on.
  */
 export function groupByPlugin(installed) {
   const byId = new Map()
@@ -86,17 +117,18 @@ export function groupByPlugin(installed) {
     if (!byId.has(p.id)) byId.set(p.id, [])
     byId.get(p.id).push(p)
   }
-  return [...byId.entries()].map(([id, entries]) => {
-    const places = entries
-      .map(p => ({ scope: String(p.scope ?? ''), project: p.projectPath ? String(p.projectPath) : null, version: String(p.version ?? ''), enabled: p.enabled === true }))
-      .sort((a, b) => Number(a.scope !== 'user') - Number(b.scope !== 'user') || String(a.project ?? '').localeCompare(String(b.project ?? '')))
+  return [...byId.entries()].map(([id, unordered]) => {
+    const entries = inPlaceOrder(unordered)
+    const places = entries.map(p => ({ scope: String(p.scope ?? ''), project: p.projectPath ? String(p.projectPath) : null, version: String(p.version ?? ''), enabled: p.enabled === true }))
+    // Among equals the place that comes first stays.
     const top = entries.reduce((best, p) => (compareVersions(p.version ?? '', best.version ?? '') > 0 ? p : best), entries[0])
     const all = key => [...new Set(entries.flatMap(p => (p[key] ?? []).map(String)))]
+    const own = places.find(place => place.scope === 'user')
     return {
       id,
       version: String(top.version ?? ''),
       scope: places[0]?.scope ?? null,
-      enabled: places.some(place => place.enabled),
+      enabled: own ? own.enabled : places.some(place => place.enabled),
       installPath: top.installPath ?? null,
       hasUserConfig: top.hasUserConfig === true,
       errors: all('errors'),
@@ -301,6 +333,23 @@ export function setEnabled(exe, id, enabled) {
   return { ok: true, id, enabled, unchanged: already, restart: !already }
 }
 
+/**
+ * A profile over the native plugins: only managed, trusted, installed ones are switched, and only where the
+ * profile wants something else than the plugin shows. A switch Claude Code answers with "was already so" is no
+ * change and asks for no restart.
+ *   wantOf(plugin): what the profile wants; setOne(id, want): setEnabled, returning { unchanged }.
+ */
+export function switchByProfile(plugins, wantOf, setOne) {
+  const changes = []
+  for (const n of plugins) {
+    if (!n.managed || !n.trusted || n.missing) continue
+    const want = wantOf(n)
+    if (want === n.enabled) continue
+    if (!setOne(n.id, want).unchanged) changes.push({ id: n.id, enabled: want })
+  }
+  return changes
+}
+
 function hashTree(dir) {
   const out = {}
   const walk = d => {
@@ -320,22 +369,64 @@ function hashTree(dir) {
  * Updates a plugin and records what changed: files added, removed and changed between the old and
  * the new installed copy, and a text diff of the changed text files (kept for the window).
  */
+/** The entries of one plugin as `claude plugin list --json` gives them, in the order of its places. */
+function entriesOf(exe, id) {
+  const r = cli(exe, ['plugin', 'list', '--json'])
+  let installed = []
+  try {
+    installed = JSON.parse(r.stdout)
+  } catch {
+    throw new Error(`claude plugin list --json: ${firstLine(r.stderr) || firstLine(r.stdout)}`)
+  }
+  return inPlaceOrder(installed.filter(p => p.id === id))
+}
+
+const placeKey = p => `${p.scope ?? ''}|${p.projectPath ?? ''}`
+
+/**
+ * Which place an update moved: the first, in the order of the places, whose version or folder differs between
+ * before and after. An update touches one place (the user's, by default); the plugin's highest version may sit
+ * in another and stay as it was. Null when nothing moved.
+ */
+export function movedPlace(before, after) {
+  for (const old of before) {
+    const now = after.find(p => placeKey(p) === placeKey(old))
+    if (now && (String(now.version ?? '') !== String(old.version ?? '') || (now.installPath ?? null) !== (old.installPath ?? null))) return { before: old, after: now }
+  }
+  return null
+}
+
 export function update(exe, id) {
-  const before = list(exe).find(p => p.id === id)
-  if (!before) throw new Error(`${id} is not installed`)
-  const oldDir = before.installPath
-  const oldHashes = hashTree(oldDir)
-  // The old copy may be removed by the update: keep a temporary copy for the diff.
-  const keep = oldDir && fs.existsSync(oldDir) ? fs.mkdtempSync(path.join(os.tmpdir(), 'mbx-old-')) : null
-  if (keep) fs.cpSync(oldDir, keep, { recursive: true, filter: p => !/[\\/](\.git|node_modules)([\\/]|$)/.test(p) })
+  const top = list(exe).find(p => p.id === id)
+  if (!top) throw new Error(`${id} is not installed`)
+  const placesBefore = entriesOf(exe, id)
+  // Every place's folder may be the one the update replaces: keep a temporary copy of each for the diff.
+  const kept = new Map()
+  const snapshot = dir => {
+    if (!dir || kept.has(dir)) return
+    const keep = fs.existsSync(dir) ? fs.mkdtempSync(path.join(os.tmpdir(), 'mbx-old-')) : null
+    if (keep) fs.cpSync(dir, keep, { recursive: true, filter: p => !/[\\/](\.git|node_modules)([\\/]|$)/.test(p) })
+    kept.set(dir, { keep, hashes: hashTree(dir) })
+  }
+  for (const dir of [top.installPath, ...placesBefore.map(p => p.installPath ?? null)]) snapshot(dir)
+  const dropKept = () => {
+    for (const { keep } of kept.values()) if (keep) fs.rmSync(keep, { recursive: true, force: true })
+  }
   const r = cli(exe, ['plugin', 'update', id, '--json'])
   const j = jsonLine(r.stdout) ?? jsonLine(r.stderr)
-  if (j?.shownCommand) return { ok: false, confirm: { sha256: j.shownCommand.sha256, command: j.shownCommand.command ?? '' }, message: j.message ?? '' }
+  if (j?.shownCommand) {
+    dropKept()
+    return { ok: false, confirm: { sha256: j.shownCommand.sha256, command: j.shownCommand.command ?? '' }, message: j.message ?? '' }
+  }
   if (r.code !== 0) {
-    if (keep) fs.rmSync(keep, { recursive: true, force: true })
+    dropKept()
     throw new Error(j?.message ?? (firstLine(r.stderr) || firstLine(r.stdout) || 'update failed'))
   }
-  const after = list(exe).find(p => p.id === id)
+  // The place that moved; when none did, the plugin's highest one as before.
+  const moved = movedPlace(placesBefore, entriesOf(exe, id))
+  const before = moved ? { version: String(moved.before.version ?? ''), installPath: moved.before.installPath ?? null } : top
+  const after = moved ? { version: String(moved.after.version ?? ''), installPath: moved.after.installPath ?? null } : list(exe).find(p => p.id === id)
+  const { keep = null, hashes: oldHashes = {} } = kept.get(before.installPath) ?? {}
   const newHashes = hashTree(after?.installPath)
   const added = Object.keys(newHashes).filter(f => !(f in oldHashes))
   const removed = Object.keys(oldHashes).filter(f => !(f in newHashes))
@@ -345,7 +436,7 @@ export function update(exe, id) {
     const d = cli('git', ['diff', '--no-index', '--no-color', '--stat', '-p', keep, after.installPath], { timeout: 60_000 })
     diffText = (d.stdout || '').slice(0, 200_000)
   }
-  if (keep) fs.rmSync(keep, { recursive: true, force: true })
+  dropKept()
   fs.mkdirSync(DIFFS(), { recursive: true })
   const diffFile = path.join(DIFFS(), id.replace(/[^\w.-]/g, '_') + '.diff')
   fs.writeFileSync(diffFile, diffText)

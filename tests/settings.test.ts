@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 
+import { CATALOG } from '../mods/settings/hooks/catalog'
 import { compatIssues, failedLinks, findPrefix, osFromUname } from '../mods/settings/hooks/register'
 
 // The tests read the German texts; the box itself defaults to English.
@@ -201,6 +202,27 @@ describe('Upstream updates', () => {
     expect(calls.find(c => c[2] === 'update')?.slice(2, 4)).toEqual(['update', 'blast-radius'])
     expect(await ui.find({ type: 'Text', text: /Update blast-radius/ })).toBeDefined()
   })
+
+  // cache-tax is a copied folder without a row of its own: Cache Meter is built from it.
+  for (const [id, isMarked] of [['cache-tax', true], ['no-such-mod', false]] as const) {
+    test(`an update of ${id}: the row of the mod built from it ${isMarked ? 'carries' : 'does not carry'} the mark`, DE, async ($: any, on: any) => {
+      expect(CATALOG.find(m => m.id === 'cache-meter')?.copies).toEqual(['cache-tax'])
+      engine(on, [{ key: 'mod-box.cacheMeter', label: 'Cache Meter', kind: 'boolean', value: true, provider: owner, isLocked: false }])
+      on('command.run', () => ({ text: '' }))
+      on('process.run', (_$: any, e: any) => {
+        const out = e.argv[2] === 'updates' ? { ok: true, mods: [{ id, status: 'update', from: 'aaa1111', to: 'bbb2222', changed: ['hooks/register.ts'], added: [], removed: [] }] } : { ok: true }
+        return { value: { exitCode: 0, stdout: JSON.stringify(out) + '\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+      })
+      const ui = await pane($, 'terminal')
+      await ui.press({ key: 'tab-sources' })
+      await ui.press({ key: 'upd-check' })
+      await ui.press({ key: 'tab-mods' })
+      expect(await ui.find({ type: 'Text', text: /Cache.Meter/ })).toBeDefined()
+      const mark = await ui.find({ type: 'Text', text: /⬆ Update/ })
+      if (isMarked) expect(mark).toBeDefined()
+      else expect(mark).toBeUndefined()
+    })
+  }
 })
 
 describe('Diagnosis', () => {

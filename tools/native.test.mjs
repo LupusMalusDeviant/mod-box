@@ -11,7 +11,7 @@ import path from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { fixturePlugins } from './fixture-plugins.mjs'
-import { compareVersions, groupByPlugin } from './native.mjs'
+import { compareVersions, groupByPlugin, inPlaceOrder, movedPlace, sameVersion, switchByProfile } from './native.mjs'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 let tmp, env, market, exe
@@ -99,6 +99,82 @@ describe('one entry per plugin', () => {
     assert.equal(compareVersions('', '0.0.1'), -1)
     assert.equal(compareVersions('abc', 'def'), 0)
     assert.equal(groupByPlugin([entry('user', undefined, '0.9.0'), entry('project', '/a', '0.10.0'), entry('project', '/b', 'unknown')])[0].version, '0.10.0')
+  })
+
+  test('four ranks: numbers with a dot, other text, "unknown", empty', () => {
+    // a commit hash beats "unknown" and empty, whichever comes first
+    assert.equal(compareVersions('a3f9c12b4e01', 'unknown'), 1)
+    assert.equal(compareVersions('', 'a3f9c12b4e01'), -1)
+    assert.equal(compareVersions('unknown', ''), 1)
+    // a hash of digits only is text, not a huge version; so is a number without a dot
+    assert.equal(compareVersions('4829103', '0.5.0'), -1)
+    assert.equal(compareVersions('7', '0.0.1'), -1)
+    // a leading v is a version; a pre-release is text
+    assert.equal(compareVersions('v2.1', '2.0.9'), 1)
+    assert.equal(compareVersions('1.0.0-rc.1', '0.0.1'), -1)
+    for (const first of ['unknown', '']) {
+      const p = groupByPlugin([entry('user', undefined, first), entry('project', '/a', 'a3f9c12b4e01')])[0]
+      assert.equal(p.version, 'a3f9c12b4e01')
+      assert.equal(p.installPath, '/cache/a3f9c12b4e01')
+    }
+    // among equals the place that comes first stays: the user's
+    assert.equal(groupByPlugin([entry('project', '/a', 'bbbbbbb'), entry('user', undefined, 'aaaaaaa')])[0].version, 'aaaaaaa')
+  })
+
+  test('the same version: equal as numbers or the same text, two hashes are not', () => {
+    assert.equal(sameVersion('1.0', '1.0.0'), true)
+    assert.equal(sameVersion('v1.2', '1.2.0'), true)
+    assert.equal(sameVersion('aaaaaaa', 'aaaaaaa'), true)
+    assert.equal(sameVersion('aaaaaaa', 'bbbbbbb'), false)
+    assert.equal(sameVersion('1.0.0', '1.0.1'), false)
+    assert.equal(sameVersion('', ''), true)
+    assert.equal(sameVersion('unknown', ''), false)
+  })
+
+  test('enabled is the place the switch works on: the user\'s where there is one', () => {
+    const on = (scope, projectPath, enabled) => entry(scope, projectPath, '1.0.0', { enabled })
+    // off for the user, on in a project: the dot is off, so a click enables
+    assert.equal(groupByPlugin([on('project', '/a', true), on('user', undefined, false)])[0].enabled, false)
+    assert.equal(groupByPlugin([on('project', '/a', false), on('user', undefined, true)])[0].enabled, true)
+    // no place with the user: on when any place is
+    assert.equal(groupByPlugin([on('project', '/a', false), on('project', '/b', true)])[0].enabled, true)
+    assert.equal(groupByPlugin([on('project', '/a', false), on('local', '/a', false)])[0].enabled, false)
+  })
+
+  test('the order of the places does not depend on the system: by character, project before local', () => {
+    const scopes = list => list.map(p => `${p.scope}:${p.projectPath ?? ''}`)
+    const mixed = [entry('zeta', '/a', '1.0.0'), entry('local', '/a', '1.0.0'), entry('project', '/ä', '1.0.0'), entry('project', '/a', '1.0.0'), entry('project', '/Z', '1.0.0'), entry('user', undefined, '1.0.0')]
+    assert.deepEqual(scopes(inPlaceOrder(mixed)), ['user:', 'project:/Z', 'project:/a', 'local:/a', 'zeta:/a', 'project:/ä'])
+    assert.deepEqual(scopes(inPlaceOrder([...mixed].reverse())), ['user:', 'project:/Z', 'project:/a', 'local:/a', 'zeta:/a', 'project:/ä'])
+  })
+
+  test('an update is reported for the place that moved, not for the one with the highest version', () => {
+    const before = [entry('user', undefined, '0.4.0'), entry('project', '/w', '0.5.0')]
+    const after = [entry('user', undefined, '0.5.0'), entry('project', '/w', '0.5.0')]
+    const moved = movedPlace(before, after)
+    assert.equal(moved.before.version, '0.4.0')
+    assert.equal(moved.before.installPath, '/cache/0.4.0')
+    assert.equal(moved.after.version, '0.5.0')
+    // nothing moved: null, and the caller reports the highest as before
+    assert.equal(movedPlace(after, after), null)
+    // the same version in a new folder is a move too
+    assert.equal(movedPlace([entry('user', undefined, '1.0.0')], [entry('user', undefined, '1.0.0', { installPath: '/cache/new' })]).after.installPath, '/cache/new')
+  })
+
+  test('a profile counts a switch only when something changed', () => {
+    const plugin = (id, enabled, more = {}) => ({ id, enabled, managed: true, trusted: true, missing: false, ...more })
+    const calls = []
+    const setOne = (id, want) => {
+      calls.push([id, want])
+      return { unchanged: id === 'stuck@m' }
+    }
+    const changes = switchByProfile(
+      [plugin('a@m', true), plugin('stuck@m', true), plugin('same@m', false), plugin('foreign@m', true, { trusted: false }), plugin('other@m', true, { managed: false }), plugin('gone@m', true, { missing: true })],
+      () => false,
+      setOne,
+    )
+    assert.deepEqual(changes, [{ id: 'a@m', enabled: false }])
+    assert.deepEqual(calls, [['a@m', false], ['stuck@m', false]])
   })
 })
 

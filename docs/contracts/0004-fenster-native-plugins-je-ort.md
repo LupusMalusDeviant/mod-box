@@ -53,7 +53,7 @@ export type NativePlace = {
 
 export type NativePlugin = {
   // … wie bisher …
-  places: NativePlace[]    // neu
+  places?: NativePlace[]   // neu
 }
 ```
 
@@ -93,6 +93,34 @@ Die Suche selbst bleibt, wie sie ist (auf Knopfdruck unter Quellen).
 | B6 | Eine Liste ohne `places` aus dem Zustand zeichnet ohne Fehler. | `tests/natives.test.ts` |
 | B7 | Eine Mod mit gemeldetem Update trägt `⬆ Update`. | `tests/settings.test.ts` |
 | B8 | Im echten Fenster steht `relay` einmal, mit drei Orten. | `[braucht Nutzer]` Blick ins Fenster nach einem Neustart |
+
+## 6a. Nachtrag 1: aus dem Review des Commits `c058106` (1. Dezember 2026)
+
+**Status: abgenommen am 1. Dezember 2026.**
+
+Das Review (Agy, gemini-4-neon-high) hat einen hohen, vier mittlere und zwei niedrige Befunde geliefert; der Nutzer
+hat entschieden: „Ja, alle beheben“.
+
+| Nr. | Festlegung | Ersetzt / betrifft |
+|---|---|---|
+| F1 | `enabled` eines Plugins ist der Zustand des Ortes, den der Schalter bedient: des Nutzers, wenn es dort installiert ist. Nur wenn es keinen Ort beim Nutzer gibt, gilt „wahr, wenn ein Ort eingeschaltet ist“. | Abschnitt 2, `enabled` |
+| F2 | Jede gezeichnete Ortszeile, deren Zustand vom Punkt der Zeile abweicht, nennt ihn: `· an` oder `· aus`. Weichen die Zustände der Orte voneinander ab, werden die Ortszeilen auch dann gezeichnet, wenn es nur einen Ort gäbe, der nicht der Nutzer ist (das ist schon Abschnitt 4). | Abschnitt 4 |
+| F3 | `native profile` zählt eine Umschaltung nur, wenn Claude Code wirklich etwas geändert hat; „war schon so“ ist keine Änderung und verlangt keinen Neustart. | `tools/box.mjs` |
+| F4 | Versionen haben vier Ränge, der höhere gewinnt: Zahlenfolge mit mindestens einem Punkt, ein `v` davor erlaubt (`0.5.0`, `v2.1`); sonstiger Text (ein Commit-Hash, auch einer nur aus Ziffern, `1.0.0-rc.1`); `unknown`; leer. Innerhalb der Zahlenfolgen entscheidet der Zahlenvergleich. Im selben Rang ohne Zahlenvergleich gewinnt keiner; dann steht der Ort vorn, der in `places` zuerst kommt. | Abschnitt 2, Versionsvergleich |
+| F5 | Zwei Versionen gelten als gleich, wenn sie als Zahlenfolgen gleich sind (`1.0` und `1.0.0`) oder derselbe Text sind. „Eintrag veraltet“ und `(vermerkt …)` richten sich danach. Eine leere Version eines Orts wird nicht als veraltet gemeldet. | Abschnitt 4 |
+| F6 | `native update` meldet den Unterschied des Ortes, der sich geändert hat (Version oder Ordner vorher und nachher verschieden), den Nutzer zuerst. Hat sich kein Ort geändert, meldet es wie bisher den der höchsten Version. | `tools/native.mjs`, `update()` |
+| F7 | Der Katalog nennt je Mod die kopierten Ordner, aus denen sie zusätzlich gebaut ist (`copies`, aus `extraDirs` in `box.json`; für Cache-Meter `cache-tax`). Eine Mod-Zeile trägt `⬆ Update`, wenn die Suche eines für sie selbst oder für einen dieser Ordner meldet. | Abschnitt 5 |
+| F8 | Reihenfolge der Orte: der Nutzer zuerst, dann nach Projektpfad Zeichen für Zeichen (unabhängig von der Systemsprache), bei gleichem Pfad `project` vor `local` vor allem anderen. | Abschnitt 2 |
+| F9 | `places` ist im Typ optional (`places?: NativePlace[]`), wie in Abschnitt 3 beschrieben; der dortige Kasten ist entsprechend berichtigt. | Abschnitt 3 |
+| F10 | Die Zeilen unter „Weitere installierte Plugins“ brechen schmal um. | Abschnitt 4 |
+
+Grenze (aus Befund 1): geschaltet wird weiter nur beim Nutzer. Ein Plugin, das in einem Projekt eingeschaltet ist,
+bleibt dort an, auch wenn es beim Nutzer aus ist oder ihm das Vertrauen entzogen wurde; die Ortszeile zeigt das.
+Schalten je Ort ist nicht Teil dieses Vertrags.
+
+Tests zusätzlich: die Stelle, die eine Liste ohne `places` aushalten muss, wird mit einer solchen Liste im Zustand
+geprüft, nicht über die Ladefunktion; „gleiche Versionen sind nicht veraltet“ läuft an einem verwalteten Plugin;
+ein einzelner Ort in einem Projekt; die Ränge aus F4; F1 bis F3, F6 und F7 je ein Test.
 
 ## 7. Nicht Teil dieses Vertrags
 

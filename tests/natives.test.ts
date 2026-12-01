@@ -98,6 +98,9 @@ describe('Natively managed plugins: one row per plugin', () => {
     expect(await ui.find({ type: 'Text', text: /^Projekt · Voynich$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^Projekt · Werkbank$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /\(vermerkt 0\.4\.0\)/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /\(vermerkt 0\.5\.0\)/ })).toBeUndefined()
+    // all three are on, as the dot: no place says otherwise
+    expect(await ui.find({ type: 'Text', text: /^ · (an|aus)$/ })).toBeUndefined()
     // the counter counts plugins, not entries
     expect(await ui.find({ type: 'Text', text: /^2\/2$/ })).toBeDefined()
   })
@@ -111,20 +114,78 @@ describe('Natively managed plugins: one row per plugin', () => {
     expect(await ui.find({ type: 'Text', text: /Eintrag veraltet/ })).toBeUndefined()
   })
 
+  // The list comes from the state here, as an earlier version left it: the loader, which would add the field,
+  // does not run when there is a list already.
   test('a list an earlier version stored has no places: it is drawn all the same', DE, async ($: any, on: any) => {
-    engine(on, [OLD])
+    const calls = engine(on, [SOLO])
+    const held = new Map<string, unknown>([['mb_natives', [OLD, { ...OLD, id: 'old-other@market', managed: false }]]])
+    on('state.get', (_$: any, e: any) => ({ value: { value: held.get(e.key), version: 0 } }))
+    on('state.set', (_$: any, e: any) => {
+      held.set(e.key, e.value)
+      return { value: { isSet: true, version: 1 } }
+    })
     const ui = await open($)
+    expect(calls.some(c => c[2] === 'native' && c[3] === 'list')).toBe(false)
     expect(await ui.find({ key: 'nt-old@market' })).toBeDefined()
+    expect(await ui.find({ key: 'nad-old-other@market' })).toBeDefined()
+    expect(await ui.find({ key: 'nt-solo@market' })).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: /Orte/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /Eintrag veraltet/ })).toBeUndefined()
   })
 
-  test('places that agree are no stale entry; a plugin the box does not manage shows its count only', DE, async ($: any, on: any) => {
+  test('places that agree are no stale entry, also as "1.0" and "1.0.0"; the lines of the places are there', DE, async ($: any, on: any) => {
+    const even = { ...EVEN, managed: true, places: [EVEN.places[0]!, { ...EVEN.places[1]!, version: '1.0' }] }
+    engine(on, [even])
+    const ui = await open($)
+    expect(await ui.find({ key: 'nt-even@market' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /· 2 Orte/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^Projekt · a$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /Eintrag veraltet/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /vermerkt/ })).toBeUndefined()
+  })
+
+  test('a plugin the box does not manage shows its count only', DE, async ($: any, on: any) => {
     engine(on, [EVEN])
     const ui = await open($)
     expect(await ui.find({ key: 'nad-even@market' })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /· 2 Orte/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /Eintrag veraltet/ })).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: /Nutzer · alle Projekte/ })).toBeUndefined()
+  })
+
+  test('one place in a project: its line is there, without a count', DE, async ($: any, on: any) => {
+    engine(on, [{ ...base, id: 'only@market', version: '1.0.0', places: [{ scope: 'project', project: '/p/Werkbank', version: '1.0.0', enabled: true }] }])
+    const ui = await open($)
+    expect(await ui.find({ type: 'Text', text: /^Projekt · Werkbank$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /Orte/ })).toBeUndefined()
+  })
+
+  // The dot is the user's place, the one the switch works on. A place that differs says so; a click then
+  // does what the dot promises.
+  test('off for the user, on in a project: the dot is off, the project line says "an", a click enables', DE, async ($: any, on: any) => {
+    const calls = engine(on, [{
+      ...base,
+      id: 'split@market',
+      version: '1.0.0',
+      enabled: false,
+      places: [
+        { scope: 'user', project: null, version: '1.0.0', enabled: false },
+        { scope: 'project', project: '/p/Werkbank', version: '1.0.0', enabled: true },
+      ],
+    }])
+    const ui = await open($)
+    expect(await ui.find({ type: 'Text', text: /^ · an$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^ · aus$/ })).toBeUndefined()
+    await ui.press({ key: 'nt-split@market' })
+    expect(calls.some(c => c[2] === 'native' && c[3] === 'enable' && c[4] === 'split@market')).toBe(true)
+    expect(calls.some(c => c[2] === 'native' && c[3] === 'disable')).toBe(false)
+  })
+
+  test('an empty version of a place is not called stale', DE, async ($: any, on: any) => {
+    engine(on, [{ ...base, id: 'blank@market', version: 'a3f9c12', places: [{ scope: 'user', project: null, version: '', enabled: true }, { scope: 'project', project: '/p/a', version: 'a3f9c12', enabled: true }] }])
+    const ui = await open($)
+    expect(await ui.find({ type: 'Text', text: /· 2 Orte/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /Eintrag veraltet/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /vermerkt/ })).toBeUndefined()
   })
 })
 
