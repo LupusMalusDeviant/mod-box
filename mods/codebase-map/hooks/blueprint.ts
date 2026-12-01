@@ -1,16 +1,26 @@
 import type { EdgeKind, EdgesFile, FeatureRole, MapData, MapEdge, MapFeature } from '../types'
 
 export const BLUEPRINT_DIR = 'docs/blueprints'
-export const INDEX_PATH = `${BLUEPRINT_DIR}/INDEX.md`
+export const INDEX_FILE = 'INDEX.md'
+export const INDEX_PATH = `${BLUEPRINT_DIR}/${INDEX_FILE}`
 export const EDGES_PATH = `${BLUEPRINT_DIR}/edges.json`
 export const PAGE_PATH = `${BLUEPRINT_DIR}/map.html`
 
-// Eigene Ausgaben und der CLAUDE.md-Verweis zählen nicht als Code-Änderung.
+// Der Name, unter dem ein Eintrag wirklich im Ordner liegt: der genaue, sonst der eine, der sich nur in Gross und
+// Klein unterscheidet ("Docs" für "docs"). Bei keinem oder mehreren bleibt es beim genauen Namen.
+export const nameIn = (names: readonly string[], want: string): string => {
+  if (names.includes(want)) return want
+  const close = names.filter(name => name.toLowerCase() === want.toLowerCase())
+  return close.length === 1 ? (close[0] ?? want) : want
+}
+
+// Eigene Ausgaben und der CLAUDE.md-Verweis zählen nicht als Code-Änderung. icase: der Ordner heisst in manchen
+// Repos "Docs/blueprints".
 export const CODE_ONLY = [
   '--',
   '.',
-  ':(exclude)docs/blueprints',
-  ':(exclude)docs/SkillUsed',
+  ':(exclude,icase)docs/blueprints',
+  ':(exclude,icase)docs/SkillUsed',
   ':(exclude)CLAUDE.md',
   ':(exclude).claude/CLAUDE.md',
 ]
@@ -32,12 +42,18 @@ const section = (text: string, heading: RegExp): string => {
 
 const norm = (name: string) => name.toLowerCase().replace(/[^a-z0-9äöüß]+/g, '')
 
+// Ein Slug ist ein Dateiname, kein Pfad: dieselbe Regel wie in mapper/scripts/edges.mjs. Aus Ordner und Slug wird
+// ein Pfad gebaut; "../../geheim" führte aus dem Blueprint-Ordner hinaus.
+const SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+const isSlug = (slug: string) => SLUG.test(slug) && !slug.includes('..')
+
 // Feature-Zeilen der INDEX-Tabelle: | Name | Kurzbeschreibung | [slug.md](./slug.md) |
 // Auch eingerückt: edges.mjs liest solche Zeilen, und das Pane muss dieselben Features sehen.
+// Eine Zeile mit einem Slug, der die Regel nicht erfüllt, ist kein Feature (das Skript bricht dort mit einer Meldung ab).
 export const parseIndexRows = (index: string) =>
   [...index.matchAll(/^[ \t]*\|\s*([^|\n]+?)\s*\|\s*([^|\n]*?)\s*\|[^|\n]*\]\(\.\/([^)\s]+?)\.md\)[^|\n]*\|/gm)]
     .map(([, name = '', summary = '', slug = '']) => ({ name, summary, slug }))
-    .filter(row => row.slug !== '')
+    .filter(row => isSlug(row.slug))
 
 // Kanten des Mermaid-Graphen im INDEX: A --> B heißt "A benutzt B".
 export const parseIndexEdges = (index: string, rows: { name: string; slug: string }[]) => {
@@ -228,7 +244,7 @@ export const buildMap = (index: string, features: Record<string, string>, edgesT
     file === null
       ? edgesText === null ? null : 'unreadable'
       : file.commit !== null && stamp !== null && !file.commit.startsWith(stamp) ? 'other-stand' : null
-  return { features: list, edges, source: file === null ? 'mermaid' : 'json', note, hasPage: false, confluence: parseConfluence(index) }
+  return { features: list, edges, source: file === null ? 'mermaid' : 'json', note, hasPage: false, dir: BLUEPRINT_DIR, confluence: parseConfluence(index) }
 }
 
 const slash = (path: string) => path.replace(/\\/g, '/')
@@ -266,4 +282,4 @@ export const featureOf = (map: MapData, rel: string): string | null => {
 }
 
 export const blueprintSlugOf = (rel: string): string | null =>
-  rel.startsWith(`${BLUEPRINT_DIR}/`) && rel.endsWith('.md') ? rel.slice(BLUEPRINT_DIR.length + 1, -3) : null
+  rel.toLowerCase().startsWith(`${BLUEPRINT_DIR}/`) && rel.endsWith('.md') ? rel.slice(BLUEPRINT_DIR.length + 1, -3) : null
