@@ -32,7 +32,8 @@ export type NativePlace = {
   /** the project's folder; null for the user */
   project: string | null
   version: string
-  enabled: boolean
+  /** as the place's settings file says it; null when that is not known */
+  enabled: boolean | null
 }
 
 /** A plugin installed as itself, as `box.mjs native list` reports it: one entry per plugin. */

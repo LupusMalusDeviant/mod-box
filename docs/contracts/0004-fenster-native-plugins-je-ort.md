@@ -25,8 +25,8 @@ Reihenfolge: zuerst `user`, dann die übrigen nach `project` sortiert.
 {
   "id": "relay@mod-box",
   "version": "0.5.0",          // die höchste Version unter den Orten
-  "enabled": true,             // wahr, wenn ein Ort eingeschaltet ist
-  "places": [
+  "enabled": true,             // der Zustand beim Nutzer; ohne ihn: wahr, wenn ein Ort eingeschaltet ist (G2)
+  "places": [                  // enabled je Ort aus dessen Einstellungsdatei, null wenn unbekannt (G1)
     { "scope": "user",    "project": null,                              "version": "0.4.0", "enabled": true },
     { "scope": "project", "project": "X:\\CodingAdventures2\\Voynich",  "version": "0.4.0", "enabled": true },
     { "scope": "project", "project": "X:\\CodingAdventures2\\Werkbank", "version": "0.5.0", "enabled": true }
@@ -48,7 +48,7 @@ export type NativePlace = {
   scope: string            // 'user', 'project', 'local', … wie Claude Code es meldet
   project: string | null   // Ordner des Projekts; null beim Nutzer
   version: string
-  enabled: boolean
+  enabled: boolean | null  // null: unbekannt (Nachtrag 2, G1)
 }
 
 export type NativePlugin = {
@@ -121,6 +121,45 @@ Schalten je Ort ist nicht Teil dieses Vertrags.
 Tests zusätzlich: die Stelle, die eine Liste ohne `places` aushalten muss, wird mit einer solchen Liste im Zustand
 geprüft, nicht über die Ladefunktion; „gleiche Versionen sind nicht veraltet“ läuft an einem verwalteten Plugin;
 ein einzelner Ort in einem Projekt; die Ränge aus F4; F1 bis F3, F6 und F7 je ein Test.
+
+## 6b. Nachtrag 2: aus dem Review des Commits `07ae44b` (1. Dezember 2026)
+
+**Status: abgenommen am 1. Dezember 2026.**
+
+Das Review (Codex, gpt-6.2-sol) hat einen hohen, drei mittlere und drei niedrige Befunde geliefert; der Nutzer hat
+entschieden: „Befunde beheben“. Vor dem Beheben wurde das Verhalten von Claude Code 2.1.332 in einem
+abgeschotteten Konfigurationsordner nachgestellt (ein Plugin beim Nutzer und in einem Projekt). Gemessen:
+
+- `claude plugin list --json` meldet `enabled` **nicht je Ort**. Alle Zeilen eines Plugins tragen denselben Wert:
+  den, der in dem Ordner gilt, aus dem der Befehl läuft. Nutzer aus, Projekt an ergibt aus dem Projekt heraus
+  überall `true`, von anderswo überall `false`. `places[].enabled` aus F1 und F2 konnte also nie abweichen.
+- `enable` und `disable` ohne `--scope` schalten im Projekt, wenn der Befehl in einem Projekt läuft, in dem das
+  Plugin installiert ist, sonst beim Nutzer. Mit `--scope user` schalten sie immer beim Nutzer.
+- `disable --scope user` ohne Ort beim Nutzer ändert nichts („already disabled at user scope“).
+- Der wirkliche Zustand je Ort steht in `enabledPlugins` der Einstellungsdateien: beim Nutzer
+  `<Konfigurationsordner>/settings.json`, im Projekt `<Projekt>/.claude/settings.json`.
+- Das Fenster ruft das Werkzeug aus dem Ordner der Box auf, nicht aus dem Projekt der Sitzung.
+
+| Nr. | Festlegung | Ersetzt / betrifft |
+|---|---|---|
+| G1 | `places[].enabled` wird aus den Einstellungsdateien gelesen, nur lesend: `user` aus `<Konfigurationsordner>/settings.json`, `project` aus `<Projekt>/.claude/settings.json`, `local` aus `<Projekt>/.claude/settings.local.json`, jeweils `enabledPlugins[<id>]`. Fehlt Datei oder Eintrag, oder ist der Ort ein anderer (`managed`, …), ist der Wert `null` (unbekannt); eine solche Ortszeile nennt keinen Zustand. | F1, F2, Abschnitt 3 (`enabled: boolean \| null`) |
+| G2 | `enabled` des Plugins: der Wert des Ortes beim Nutzer; ist er dort `null` oder gibt es den Ort nicht, „wahr, wenn ein Ort `true` ist“. Das Beispiel in Abschnitt 2 wird entsprechend berichtigt. | F1, Abschnitt 2 |
+| G3 | Geschaltet wird mit `--scope user`, aus dem Fenster, über `native enable/disable` und über Profile. | `setEnabled` |
+| G4 | Ein Plugin ohne Ort beim Nutzer wird nicht geschaltet: `native enable/disable` endet mit einem Fehler, der die Projekte nennt; das Fenster zeigt ihn. Profile lassen ein solches Plugin aus. | `setEnabled`, `switchByProfile` |
+| G5 | „War schon so“ ändert `changedAt` nicht; das Fenster zeigt danach kein „nach Neustart“. | F3 |
+| G6 | `native update` vergleicht nie die Ordner zweier verschiedener Orte. Bewegt hat sich ein Ort, der vorher und nachher da ist und dessen Version (nach F5) oder Ordner sich unterscheidet; der Nutzer zuerst. Sonst ein Ort, der neu dazugekommen ist: alles gilt als hinzugefügt, `from` ist leer. Sonst (nichts bewegt, oder nur ein Ort weggefallen) der Ort der höchsten Version nachher, verglichen mit demselben Ort vorher. | F6 |
+| G7 | Der Schnappschuss vor dem Update liest nur gewöhnliche Dateien; ein Symlink wird als Verweis vermerkt (sein Ziel als Text), nicht verfolgt. Die temporären Kopien werden in jedem Fall wieder entfernt, auch wenn das Lesen oder die Liste danach scheitert. | `update()`, `hashTree` |
+| G8 | Die Zahlen einer Version werden als Ziffernfolgen verglichen (führende Nullen ab, dann Länge, dann Text), im Werkzeug und im Fenster; keine Umwandlung in Gleitkommazahlen. | F4, F5 |
+
+Tests zusätzlich: G1 und G2 mit Einstellungsdateien in einem Wegwerf-Ordner (Nutzer aus, Projekt an, und
+umgekehrt); G3 und G4 an den Argumenten, die an die CLI gehen; G5 am Zeitstempel im Register; G6 an `update()`
+mit einer nachgebauten CLI: nichts bewegt, Ort dazugekommen, Ort weggefallen, zwei bewegt, nur die Schreibweise
+geändert; G7 mit einem toten Symlink in einer Projektkopie (wo das Betriebssystem Symlinks erlaubt); G8 mit zwei
+Zahlen jenseits von 2^53. Der Fenstertest zum geteilten Zustand prüft auch den Punkt; die Zeile „Weitere
+installierte Plugins“ wird bei 40 Spalten geprüft.
+
+Nicht gemessen und nicht Teil des Nachtrags: der Ort `local`, und welchen Ort `claude plugin update` ohne
+`--scope` bewegt.
 
 ## 7. Nicht Teil dieses Vertrags
 

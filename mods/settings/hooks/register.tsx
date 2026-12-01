@@ -1082,7 +1082,8 @@ async function loadNatives($: EngineInterface) {
       scope: String(place?.scope ?? ''),
       project: place?.project ? String(place.project) : null,
       version: String(place?.version ?? ''),
-      enabled: place?.enabled === true,
+      // true or false as the place's settings file says it; anything else is "not known"
+      enabled: typeof place?.enabled === 'boolean' ? (place.enabled as boolean) : null,
     })),
   }))
   await update($, natives, () => list)
@@ -1187,13 +1188,14 @@ async function installNative($: EngineInterface, src: Source, p: SourcePlugin) {
 const PART_LABEL: Record<string, [string, string]> = { Skills: ['Skills', 'skills'], Agents: ['Agents', 'agents'], Hooks: ['Hooks', 'hooks'], 'MCP servers': ['MCP-Server', 'MCP servers'], 'LSP servers': ['LSP-Server', 'LSP servers'] }
 
 // The same version: equal as runs of numbers ("1.0" and "1.0.0"), or the same text. As tools/native.mjs sameVersion.
-const numbersOf = (v: string) => (/^v?\d+(\.\d+)+$/.test(v) ? v.replace(/^v/, '').split('.').map(Number) : null)
+// The numbers stay runs of digits (leading zeros dropped), so one of any length compares exactly.
+const numbersOf = (v: string) => (/^v?\d+(\.\d+)+$/.test(v) ? v.replace(/^v/, '').split('.').map(n => n.replace(/^0+(?=\d)/, '')) : null)
 export const sameVersion = (a: string, b: string) => {
   if (a === b) return true
   const x = numbersOf(a)
   const y = numbersOf(b)
   if (x === null || y === null) return false
-  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return false
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? '0') !== (y[i] ?? '0')) return false
   return true
 }
 
@@ -1221,8 +1223,9 @@ function drawNativeCard($: EngineInterface, ui: any, list: NativePlugin[] | null
     const places = p.places ?? []
     // The places are named as soon as there is more than one, or the one is not the user.
     const showPlaces = places.length > 1 || (places.length === 1 && places[0]!.scope !== 'user')
-    // The dot is the place the switch works on (the user's); a place that differs from it says so.
-    const stateOf = (place: NativePlace) => (place.enabled === p.enabled ? '' : place.enabled ? t(' · an', ' · on') : t(' · aus', ' · off'))
+    // The dot is the place the switch works on (the user's); a place that differs from it says so. A place whose
+    // state is not known says nothing.
+    const stateOf = (place: NativePlace) => (place.enabled === null || place.enabled === p.enabled ? '' : place.enabled ? t(' · an', ' · on') : t(' · aus', ' · off'))
     return (
       <Box key={`nat-${p.id}`} flexDirection="column" marginTop={isOpen ? 1 : 0} marginBottom={isOpen ? 1 : 0}>
         <Box flexDirection="row" alignItems="center" justifyContent="space-between">

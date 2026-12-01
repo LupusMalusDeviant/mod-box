@@ -55,11 +55,11 @@ function engine(on: any, list: unknown[] = LIST) {
   return calls
 }
 
-async function open($: any) {
+async function open($: any, bodyColumns = PANE.props.bodyColumns) {
   await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' })
   await $.command.run({ command: 'mod-box', args: '' })
   await new Promise(done => (globalThis as any).setTimeout(done, 30))
-  return $.ui.mount({ plugin: 'mod-box', surface: 'terminal', ...PANE })
+  return $.ui.mount({ plugin: 'mod-box', surface: 'terminal', ...PANE, props: { bodyColumns } })
 }
 
 // Contract 0004: Claude Code lists a plugin once per place; the window shows it once, its places below.
@@ -173,11 +173,65 @@ describe('Natively managed plugins: one row per plugin', () => {
       ],
     }])
     const ui = await open($)
+    // the dot inside the switch is the user's state
+    expect((await ui.find({ key: 'nt-split@market' })).text).toBe('○ split')
     expect(await ui.find({ type: 'Text', text: /^ · an$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^ · aus$/ })).toBeUndefined()
     await ui.press({ key: 'nt-split@market' })
     expect(calls.some(c => c[2] === 'native' && c[3] === 'enable' && c[4] === 'split@market')).toBe(true)
     expect(calls.some(c => c[2] === 'native' && c[3] === 'disable')).toBe(false)
+  })
+
+  test('on for the user, off in a project: the dot is on, the project line says "aus", a click disables', DE, async ($: any, on: any) => {
+    const calls = engine(on, [{
+      ...base,
+      id: 'split@market',
+      version: '1.0.0',
+      enabled: true,
+      places: [
+        { scope: 'user', project: null, version: '1.0.0', enabled: true },
+        { scope: 'project', project: '/p/Werkbank', version: '1.0.0', enabled: false },
+      ],
+    }])
+    const ui = await open($)
+    expect((await ui.find({ key: 'nt-split@market' })).text).toBe('● split')
+    expect(await ui.find({ type: 'Text', text: /^ · aus$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^ · an$/ })).toBeUndefined()
+    await ui.press({ key: 'nt-split@market' })
+    expect(calls.some(c => c[2] === 'native' && c[3] === 'disable' && c[4] === 'split@market')).toBe(true)
+    expect(calls.some(c => c[2] === 'native' && c[3] === 'enable')).toBe(false)
+  })
+
+  // What the settings file of a place does not say is not known: null, or a list from before this field was read
+  // from the files. Such a line names no state, whatever the dot shows.
+  test('a place whose state is not known names none', DE, async ($: any, on: any) => {
+    // The dot is on: a place read as "off" would say "aus".
+    engine(on, [{
+      ...base,
+      id: 'blind@market',
+      version: '1.0.0',
+      enabled: true,
+      places: [
+        { scope: 'user', project: null, version: '1.0.0', enabled: true },
+        { scope: 'project', project: '/p/Werkbank', version: '1.0.0', enabled: null },
+        { scope: 'managed', project: '/p/Voynich', version: '1.0.0' },
+      ],
+    }])
+    const ui = await open($)
+    expect(await ui.find({ type: 'Text', text: /^Projekt · Werkbank$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^managed · Voynich$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^ · (an|aus)$/ })).toBeUndefined()
+  })
+
+  // 40 columns are about 320 pixels. The row is allowed to wrap, and nothing of it is left out.
+  test('narrow: the row of a plugin the box does not manage wraps and keeps its parts', DE, async ($: any, on: any) => {
+    engine(on, [{ ...EVEN, id: 'a-rather-long-plugin-name@claude-plugins-official' }])
+    const ui = await open($, 40)
+    const row = await ui.find({ key: 'no-a-rather-long-plugin-name@claude-plugins-official' })
+    expect(row.props.flexWrap).toBe('wrap')
+    expect(row.text).toContain('● a-rather-long-plugin-name@claude-plugins-official')
+    expect(row.text).toContain('· 2 Orte')
+    expect(await ui.find({ key: 'nad-a-rather-long-plugin-name@claude-plugins-official' })).toBeDefined()
   })
 
   test('an empty version of a place is not called stale', DE, async ($: any, on: any) => {

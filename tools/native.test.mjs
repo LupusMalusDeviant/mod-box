@@ -11,14 +11,14 @@ import path from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { fixturePlugins } from './fixture-plugins.mjs'
-import { compareVersions, groupByPlugin, inPlaceOrder, movedPlace, sameVersion, switchByProfile } from './native.mjs'
+import { compareVersions, groupByPlugin, hashTree, inPlaceOrder, movedPlace, placeEnabled, sameVersion, switchByProfile } from './native.mjs'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 let tmp, env, market, exe
 
-function box(args, input) {
+function box(args, input, cwd) {
   try {
-    const out = execFileSync(process.execPath, [path.join(REPO, 'tools', 'box.mjs'), ...args, '--lang', 'en'], { encoding: 'utf8', env, input, timeout: 300_000, stdio: ['pipe', 'pipe', 'pipe'] })
+    const out = execFileSync(process.execPath, [path.join(REPO, 'tools', 'box.mjs'), ...args, '--lang', 'en'], { encoding: 'utf8', env, input, cwd, timeout: 300_000, stdio: ['pipe', 'pipe', 'pipe'] })
     return { raw: out, ...JSON.parse(out.trim().split('\n').pop()) }
   } catch (err) {
     const out = String(err.stdout ?? '')
@@ -26,8 +26,8 @@ function box(args, input) {
   }
 }
 
-function claude(args) {
-  return execFileSync(exe, args, { encoding: 'utf8', env, timeout: 300_000, stdio: ['ignore', 'pipe', 'pipe'] })
+function claude(args, cwd) {
+  return execFileSync(exe, args, { encoding: 'utf8', env, cwd, timeout: 300_000, stdio: ['ignore', 'pipe', 'pipe'] })
 }
 
 function findExe() {
@@ -65,14 +65,22 @@ after(() => fs.rmSync(tmp, { recursive: true, force: true }))
 
 // Contract 0004: one entry per plugin, its places beside it.
 describe('one entry per plugin', () => {
-  const entry = (scope, projectPath, version, more = {}) => ({ id: 'relay@mod-box', scope, projectPath, version, enabled: true, installPath: `/cache/${version}`, ...more })
+  // `on` is what the place's settings file would say (true, false, or null for nothing). Claude Code's own
+  // `enabled` is the same on every entry of a plugin and is not what the places show: it is set to the opposite
+  // here, so a test that passes cannot have read it.
+  const entry = (scope, projectPath, version, more = {}) => ({ id: 'relay@mod-box', scope, projectPath, version, on: true, installPath: `/cache/${version}`, ...more })
+  const group = list =>
+    groupByPlugin(
+      list.map(e => ({ ...e, enabled: e.on !== true })),
+      (id, scope, project) => list.find(e => e.id === id && e.scope === scope && (e.projectPath ?? null) === project)?.on ?? null,
+    )
 
   test('three entries of one id become one, the user first, then by project', () => {
-    const out = groupByPlugin([
+    const out = group([
       entry('project', 'X:\\w\\Werkbank', '0.5.0', { hasUserConfig: true }),
       entry('user', undefined, '0.4.0', { errors: ['e1'] }),
-      entry('project', 'X:\\w\\Voynich', '0.4.0', { enabled: false, errors: ['e1', 'e2'] }),
-      { id: 'other@market', scope: 'user', version: '1.0.0', enabled: false },
+      entry('project', 'X:\\w\\Voynich', '0.4.0', { on: false, errors: ['e1', 'e2'] }),
+      { id: 'other@market', scope: 'user', version: '1.0.0', on: false },
     ])
     assert.equal(out.length, 2)
     const relay = out.find(p => p.id === 'relay@mod-box')
@@ -98,7 +106,15 @@ describe('one entry per plugin', () => {
     assert.equal(compareVersions('1.0.0', 'unknown'), 1)
     assert.equal(compareVersions('', '0.0.1'), -1)
     assert.equal(compareVersions('abc', 'def'), 0)
-    assert.equal(groupByPlugin([entry('user', undefined, '0.9.0'), entry('project', '/a', '0.10.0'), entry('project', '/b', 'unknown')])[0].version, '0.10.0')
+    // numbers beyond what a floating-point value holds apart (2^53 and 2^53 + 1), and leading zeros
+    assert.equal(compareVersions('1.9007199254740993', '1.9007199254740992'), 1)
+    assert.equal(sameVersion('1.9007199254740993', '1.9007199254740992'), false)
+    const huge = '1.' + '9'.repeat(400)
+    assert.equal(compareVersions(huge, huge), 0)
+    assert.equal(compareVersions(huge, '1.' + '9'.repeat(399)), 1)
+    assert.equal(sameVersion('1.02.0', '1.2'), true)
+    assert.equal(compareVersions('1.010', '1.9'), 1)
+    assert.equal(group([entry('user', undefined, '0.9.0'), entry('project', '/a', '0.10.0'), entry('project', '/b', 'unknown')])[0].version, '0.10.0')
   })
 
   test('four ranks: numbers with a dot, other text, "unknown", empty', () => {
@@ -113,12 +129,12 @@ describe('one entry per plugin', () => {
     assert.equal(compareVersions('v2.1', '2.0.9'), 1)
     assert.equal(compareVersions('1.0.0-rc.1', '0.0.1'), -1)
     for (const first of ['unknown', '']) {
-      const p = groupByPlugin([entry('user', undefined, first), entry('project', '/a', 'a3f9c12b4e01')])[0]
+      const p = group([entry('user', undefined, first), entry('project', '/a', 'a3f9c12b4e01')])[0]
       assert.equal(p.version, 'a3f9c12b4e01')
       assert.equal(p.installPath, '/cache/a3f9c12b4e01')
     }
     // among equals the place that comes first stays: the user's
-    assert.equal(groupByPlugin([entry('project', '/a', 'bbbbbbb'), entry('user', undefined, 'aaaaaaa')])[0].version, 'aaaaaaa')
+    assert.equal(group([entry('project', '/a', 'bbbbbbb'), entry('user', undefined, 'aaaaaaa')])[0].version, 'aaaaaaa')
   })
 
   test('the same version: equal as numbers or the same text, two hashes are not', () => {
@@ -132,13 +148,56 @@ describe('one entry per plugin', () => {
   })
 
   test('enabled is the place the switch works on: the user\'s where there is one', () => {
-    const on = (scope, projectPath, enabled) => entry(scope, projectPath, '1.0.0', { enabled })
+    const on = (scope, projectPath, state) => entry(scope, projectPath, '1.0.0', { on: state })
     // off for the user, on in a project: the dot is off, so a click enables
-    assert.equal(groupByPlugin([on('project', '/a', true), on('user', undefined, false)])[0].enabled, false)
-    assert.equal(groupByPlugin([on('project', '/a', false), on('user', undefined, true)])[0].enabled, true)
+    const split = group([on('project', '/a', true), on('user', undefined, false)])[0]
+    assert.equal(split.enabled, false)
+    assert.deepEqual(split.places.map(p => p.enabled), [false, true])
+    assert.equal(group([on('project', '/a', false), on('user', undefined, true)])[0].enabled, true)
     // no place with the user: on when any place is
-    assert.equal(groupByPlugin([on('project', '/a', false), on('project', '/b', true)])[0].enabled, true)
-    assert.equal(groupByPlugin([on('project', '/a', false), on('local', '/a', false)])[0].enabled, false)
+    assert.equal(group([on('project', '/a', false), on('project', '/b', true)])[0].enabled, true)
+    assert.equal(group([on('project', '/a', false), on('local', '/a', false)])[0].enabled, false)
+    // the user's state is not known: as if there were no such place; a place nobody knows the state of is null
+    const blind = group([on('user', undefined, null), on('project', '/a', true)])[0]
+    assert.equal(blind.enabled, true)
+    assert.deepEqual(blind.places.map(p => p.enabled), [null, true])
+    assert.equal(group([on('user', undefined, null), on('project', '/a', null)])[0].enabled, false)
+  })
+
+  test('the state of a place is read from its settings file; a missing file or entry is null', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbs-'))
+    const old = process.env.CLAUDE_CONFIG_DIR
+    try {
+      const write = (file, enabledPlugins) => {
+        fs.mkdirSync(path.dirname(file), { recursive: true })
+        fs.writeFileSync(file, JSON.stringify({ enabledPlugins }))
+      }
+      process.env.CLAUDE_CONFIG_DIR = path.join(dir, 'cfg')
+      const project = path.join(dir, 'proj')
+      write(path.join(dir, 'cfg', 'settings.json'), { 'a@m': false, 'odd@m': 'yes' })
+      write(path.join(project, '.claude', 'settings.json'), { 'a@m': true })
+      write(path.join(project, '.claude', 'settings.local.json'), { 'a@m': false })
+      assert.equal(placeEnabled('a@m', 'user', null), false)
+      assert.equal(placeEnabled('a@m', 'project', project), true)
+      assert.equal(placeEnabled('a@m', 'local', project), false)
+      // no entry, not a boolean, no file, a place without a file here
+      assert.equal(placeEnabled('b@m', 'user', null), null)
+      assert.equal(placeEnabled('odd@m', 'user', null), null)
+      assert.equal(placeEnabled('a@m', 'project', path.join(dir, 'nowhere')), null)
+      assert.equal(placeEnabled('a@m', 'managed', project), null)
+      assert.equal(placeEnabled('a@m', 'project', null), null)
+      // and through the grouping, without a state function: off for the user, on in the project
+      const p = groupByPlugin([
+        { id: 'a@m', scope: 'user', version: '1.0.0', enabled: true },
+        { id: 'a@m', scope: 'project', projectPath: project, version: '1.0.0', enabled: true },
+      ])[0]
+      assert.equal(p.enabled, false)
+      assert.deepEqual(p.places.map(place => place.enabled), [false, true])
+    } finally {
+      if (old === undefined) delete process.env.CLAUDE_CONFIG_DIR
+      else process.env.CLAUDE_CONFIG_DIR = old
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   test('the order of the places does not depend on the system: by character, project before local', () => {
@@ -148,17 +207,60 @@ describe('one entry per plugin', () => {
     assert.deepEqual(scopes(inPlaceOrder([...mixed].reverse())), ['user:', 'project:/Z', 'project:/a', 'local:/a', 'zeta:/a', 'project:/ä'])
   })
 
-  test('an update is reported for the place that moved, not for the one with the highest version', () => {
-    const before = [entry('user', undefined, '0.4.0'), entry('project', '/w', '0.5.0')]
-    const after = [entry('user', undefined, '0.5.0'), entry('project', '/w', '0.5.0')]
-    const moved = movedPlace(before, after)
-    assert.equal(moved.before.version, '0.4.0')
-    assert.equal(moved.before.installPath, '/cache/0.4.0')
-    assert.equal(moved.after.version, '0.5.0')
-    // nothing moved: null, and the caller reports the highest as before
-    assert.equal(movedPlace(after, after), null)
+  test('an update is reported for one place, the same before and after: the one that moved', () => {
+    const key = p => (p ? `${p.scope}:${p.projectPath ?? ''}@${p.version}` : null)
+    const pair = (before, after) => {
+      const m = movedPlace(before, after)
+      return m ? [key(m.before), key(m.after)] : null
+    }
+    const user = v => entry('user', undefined, v)
+    const proj = (v, more) => entry('project', '/w', v, more)
+    // the user's place moved, the highest version sits in the project and stayed
+    assert.deepEqual(pair([user('0.4.0'), proj('0.5.0')], [user('0.5.0'), proj('0.5.0')]), ['user:@0.4.0', 'user:@0.5.0'])
+    // two moved: the user's first, whichever way the list comes
+    assert.deepEqual(pair([proj('0.4.0'), user('0.4.0')], [proj('0.5.0'), user('0.5.0')]),['user:@0.4.0', 'user:@0.5.0'])
     // the same version in a new folder is a move too
-    assert.equal(movedPlace([entry('user', undefined, '1.0.0')], [entry('user', undefined, '1.0.0', { installPath: '/cache/new' })]).after.installPath, '/cache/new')
+    assert.equal(movedPlace([user('1.0.0')], [entry('user', undefined, '1.0.0', { installPath: '/cache/new' })]).after.installPath, '/cache/new')
+    // only the spelling changed: no move, so the real one in the project is reported
+    assert.deepEqual(
+      pair([entry('user', undefined, '1.0', { installPath: '/c/u' }), proj('0.4.0')], [entry('user', undefined, 'v1.0.0', { installPath: '/c/u' }), proj('0.5.0')]),
+      ['project:/w@0.4.0', 'project:/w@0.5.0'],
+    )
+    // nothing moved: the place with the highest version, against itself
+    assert.deepEqual(pair([user('0.4.0'), proj('0.5.0')], [user('0.4.0'), proj('0.5.0')]), ['project:/w@0.5.0', 'project:/w@0.5.0'])
+    // a place appeared with a higher version: it has no before, and the project's folder is not its before
+    assert.deepEqual(pair([proj('0.5.0')], [user('0.6.0'), proj('0.5.0')]), [null, 'user:@0.6.0'])
+    // a place only went away: what is left, against itself, never against the one that is gone
+    assert.deepEqual(pair([user('0.6.0'), proj('0.5.0')], [proj('0.5.0')]), ['project:/w@0.5.0', 'project:/w@0.5.0'])
+    // no place left
+    assert.equal(movedPlace([user('1.0.0')], []), null)
+  })
+
+  test('a link in a plugin folder is noted as a link and never followed', t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbh-'))
+    try {
+      fs.writeFileSync(path.join(dir, 'a.txt'), 'a')
+      fs.writeFileSync(path.join(dir, 'outside.txt'), 'secret')
+      fs.mkdirSync(path.join(dir, 'plugin', 'sub'), { recursive: true })
+      fs.writeFileSync(path.join(dir, 'plugin', 'sub', 'b.txt'), 'b')
+      try {
+        fs.symlinkSync(path.join(dir, 'gone.txt'), path.join(dir, 'plugin', 'dead'))
+        fs.symlinkSync(path.join(dir, 'outside.txt'), path.join(dir, 'plugin', 'out'))
+      } catch (err) {
+        // Windows without the right to make links
+        t.skip(`no symlinks here: ${err.code}`)
+        return
+      }
+      const tree = hashTree(path.join(dir, 'plugin'))
+      assert.deepEqual(Object.keys(tree).sort(), ['dead', 'out', 'sub/b.txt'])
+      assert.match(tree.dead, /^link:.*gone\.txt$/)
+      assert.match(tree.out, /^link:.*outside\.txt$/)
+      // the link to a file outside changes when the file does not: its content was never read
+      fs.writeFileSync(path.join(dir, 'outside.txt'), 'another secret')
+      assert.equal(hashTree(path.join(dir, 'plugin')).out, tree.out)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   test('a profile counts a switch only when something changed', () => {
@@ -169,7 +271,16 @@ describe('one entry per plugin', () => {
       return { unchanged: id === 'stuck@m' }
     }
     const changes = switchByProfile(
-      [plugin('a@m', true), plugin('stuck@m', true), plugin('same@m', false), plugin('foreign@m', true, { trusted: false }), plugin('other@m', true, { managed: false }), plugin('gone@m', true, { missing: true })],
+      [
+        plugin('a@m', true, { places: [{ scope: 'user' }, { scope: 'project' }] }),
+        plugin('stuck@m', true),
+        plugin('same@m', false),
+        plugin('foreign@m', true, { trusted: false }),
+        plugin('other@m', true, { managed: false }),
+        plugin('gone@m', true, { missing: true }),
+        // installed in a project only: the switch does not reach it
+        plugin('elsewhere@m', true, { places: [{ scope: 'project' }] }),
+      ],
       () => false,
       setOne,
     )
@@ -232,6 +343,89 @@ describe('native management', () => {
     assert.ok(!off.changes.some(c => c.id === 'fx-secret@modbox-fixtures'))
     const on = box(['native', 'profile', 'all'])
     assert.deepEqual(on.changes, [{ id: 'fx-mixed@modbox-fixtures', enabled: true }])
+  })
+
+  test('"was already so" is no change: no restart, and the registry keeps its time', () => {
+    const file = path.join(env.MODBOX_HOME, 'native.json')
+    const timeOf = () => JSON.parse(fs.readFileSync(file, 'utf8')).plugins['fx-mixed@modbox-fixtures'].changedAt
+    const before = timeOf()
+    const r = box(['native', 'enable', 'fx-mixed@modbox-fixtures'])
+    assert.equal(r.ok, true, r.error)
+    assert.equal(r.unchanged, true)
+    assert.equal(r.restart, false)
+    assert.equal(timeOf(), before)
+    const p = box(['native', 'profile', 'all'])
+    assert.deepEqual([p.changes, p.restart], [[], false])
+    assert.equal(timeOf(), before)
+  })
+
+  // Contract 0004, Nachtrag 2: one plugin for the user and in a project, with the real Claude Code.
+  describe('two places', () => {
+    const ID = 'fx-lsp@modbox-fixtures'
+    let project
+    const stateIn = file => JSON.parse(fs.readFileSync(file, 'utf8')).enabledPlugins?.[ID]
+    const userState = () => stateIn(path.join(env.CLAUDE_CONFIG_DIR, 'settings.json'))
+    const projectState = () => stateIn(path.join(project, '.claude', 'settings.json'))
+    const listed = cwd => box(['native', 'list'], undefined, cwd).plugins.find(x => x.id === ID)
+
+    before(() => {
+      project = path.join(tmp, 'proj')
+      fs.mkdirSync(project, { recursive: true })
+      execFileSync('git', ['init', '-q'], { cwd: project })
+      claude(['plugin', 'install', ID, '--scope', 'user'])
+      claude(['plugin', 'install', ID, '--scope', 'project'], project)
+    })
+
+    test('the switch works for the user, also when the tool runs inside the project', () => {
+      assert.deepEqual([userState(), projectState()], [true, true])
+      // Without --scope Claude Code would switch the project here.
+      const off = box(['native', 'disable', ID], undefined, project)
+      assert.equal(off.ok, true, off.error)
+      assert.deepEqual([userState(), projectState()], [false, true])
+    })
+
+    test('each place shows its own state, and the plugin the user\'s, wherever the list is asked from', () => {
+      for (const cwd of [project, tmp]) {
+        const p = listed(cwd)
+        assert.deepEqual(p.places.map(place => [place.scope, place.enabled]), [['user', false], ['project', true]])
+        assert.equal(p.enabled, false)
+      }
+      const on = box(['native', 'enable', ID], undefined, project)
+      assert.equal(on.ok, true, on.error)
+      assert.deepEqual([userState(), projectState()], [true, true])
+      assert.equal(listed(project).enabled, true)
+    })
+
+    test('update: one place is reported, the same before and after, and no temporary copy is left', () => {
+      const copies = () => fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('mbx-old-')).sort()
+      const left = copies()
+      const pj = path.join(market, 'fx-lsp', '.claude-plugin', 'plugin.json')
+      const from = JSON.parse(fs.readFileSync(pj, 'utf8')).version
+      fs.writeFileSync(pj, fs.readFileSync(pj, 'utf8').replace(`"${from}"`, '"9.9.0"'))
+      fs.writeFileSync(path.join(market, 'fx-lsp', 'NEW.md'), 'new in 9.9.0\n')
+      claude(['plugin', 'marketplace', 'update', 'modbox-fixtures'])
+      const r = box(['native', 'update', ID], undefined, project)
+      assert.equal(r.ok, true, r.error)
+      assert.deepEqual([r.from, r.to], [from, '9.9.0'])
+      assert.deepEqual(r.added, ['NEW.md'])
+      assert.deepEqual(r.removed, [])
+      assert.ok(r.changed.includes('.claude-plugin/plugin.json'), JSON.stringify(r.changed))
+      assert.deepEqual(copies(), left)
+    })
+
+    test('installed in a project only: not switched, and the error names the project', () => {
+      claude(['plugin', 'uninstall', ID, '--scope', 'user'])
+      const p = listed(tmp)
+      assert.deepEqual(p.places.map(place => place.scope), ['project'])
+      assert.equal(p.enabled, true)
+      for (const action of ['disable', 'enable']) {
+        const r = box(['native', action, ID])
+        assert.equal(r.ok, false)
+        assert.ok(String(r.error).includes(project), r.error)
+      }
+      assert.deepEqual([userState(), projectState()], [undefined, true])
+      claude(['plugin', 'uninstall', ID, '--scope', 'project'], project)
+    })
   })
 
   test('update: new version, with the changed files and a diff', () => {
