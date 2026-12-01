@@ -214,6 +214,12 @@ export type Scenario =
   // werkbank-relay: an Authorization Digest line with its parameters, no
   // JSON (N220)
   | 'digest-auth'
+  // agy: an unknown model (exit 1, error result, no init)
+  | 'model'
+  // agy: a shell command refused in headless mode (denied_actions)
+  | 'denied'
+  // agy: a key marker on stderr and a key body as a denied action (N240)
+  | 'denied-key'
 
 export type Call = { argv: string[]; cwd?: string; env: Record<string, string>; input?: string; attachment?: string; protocolFile?: string }
 
@@ -585,6 +591,81 @@ export function fakeWorld(
           ...(scenario === 'done-then-error' ? [{ type: 'error', sessionID: sid, error: { message: 'provider connection reset' } }] : []),
         ),
         scenario === 'done-then-error' || scenario === 'answer-exit1' ? 1 : 0,
+      )
+    }
+    // agy 1.5.20 in print mode with stream-json in and out (contract 0001,
+    // Nachtrag 3, A-K3): the event shapes of the real runs of 30 November 2026.
+    if (cli === 'agy') {
+      const arg = (flag: string) => {
+        const i = argv.indexOf(flag)
+        return i >= 0 ? argv[i + 1] : undefined
+      }
+      const conv = arg('--conversation') ?? `0000000${++threads}-c625-445b-8cfe-f4af83bec784`
+      const usage = (input: number, output: number, thinking: number, cache: number) => ({
+        input_tokens: input,
+        output_tokens: output,
+        thinking_tokens: thinking,
+        cache_read_tokens: cache,
+        total_tokens: input + output,
+      })
+      const step = (s: Record<string, unknown>) => ({ event: 'step_update', step_update: { conversation_id: conv, ...s } })
+      const result = (r: Record<string, unknown>) => ({ event: 'result', result: { conversation_id: conv, duration_seconds: 1.5, ...r } })
+      const failed = (message: string, id = conv) =>
+        ({ event: 'result', result: { conversation_id: id, status: 'ERROR', response: '', error: message, duration_seconds: 0, num_turns: 0, usage: usage(0, 0, 0, 0), finished_reason: 'error' } })
+      const init = { event: 'init', conversation_id: conv, init: { model: arg('--model') ?? 'gemini-4-neon-high', cwd: e.cwd, tools: ['run_command', 'view_file', 'write_to_file'], permission_mode: 'request-review' } }
+      if (scenario === 'session-not-found') return yield* out(jsonl(failed(`conversation "${conv}" not found`)), 1, `error: conversation "${conv}" not found\n`)
+      if (scenario === 'model') {
+        const msg = `invalid model selection (--model "${arg('--model') ?? ''}" --effort ""): model ${arg('--model') ?? ''} is not recognized as a known model or custom model in settings`
+        return yield* out(jsonl(failed(msg, '')), 1, `error: ${msg}\n`)
+      }
+      if (scenario === 'auth') return yield* out(jsonl(failed('not signed in: run `agy`, sign in, then run it again', '')), 1)
+      if (scenario === 'error') return yield* out(jsonl(init, failed('the model service returned 503: overloaded')), 1)
+      if (scenario === 'leak-error') return yield* out(jsonl(init, failed(leakErr)), 1, leakStderr)
+      yield { stream: 'stdout', text: jsonl(init) }
+      if (scenario === 'slow-tokens') {
+        for (let i = 1; ; i++) {
+          await clock.sleep(1000)
+          yield { stream: 'stdout', text: jsonl(step({ step_index: i, state: 'DONE', step_type: 'agent_response', usage: usage(9000, 1000, 0, 0) })) }
+        }
+      }
+      const command = scenario === 'leak' ? `curl -H "Authorization: Bearer ${SECRETS.bearer}" https://api.example.com` : 'npm test'
+      const half = Math.floor(answer.length / 2)
+      return yield* out(
+        jsonl(
+          step({ step_index: 0, state: 'DONE', step_type: 'user_input' }),
+          step({ step_index: 1, state: 'DONE', step_type: 'agent_response', duration_seconds: 17.5, usage: usage(13923, 1806, 1583, 0) }),
+          step({ step_index: 2, state: 'ACTIVE', step_type: 'tool', tool_name: 'run_command', tool_info: { name: 'run_command', parameters: { CommandLine: command } } }),
+          scenario === 'denied'
+            ? step({
+                step_index: 2,
+                state: 'ERROR',
+                step_type: 'tool',
+                tool_name: 'run_command',
+                tool_info: { name: 'run_command', parameters: { CommandLine: command }, error: { type: 'TOOL_ERROR', message: `permission check failed for command "${command}": user denied permission to run command` } },
+              })
+            : step({ step_index: 2, state: 'DONE', step_type: 'tool', tool_name: 'run_command', tool_info: { name: 'run_command', parameters: { CommandLine: command } } }),
+          step({ step_index: 3, state: 'ACTIVE', step_type: 'agent_response', text_delta: answer.slice(0, half) }),
+          step({ step_index: 3, state: 'DONE', step_type: 'agent_response', text_delta: answer.slice(half), usage: usage(2824, 158, 65, 12988) }),
+          result({
+            status: scenario === 'done-then-error' ? 'ERROR' : 'SUCCESS',
+            response: answer,
+            ...(scenario === 'done-then-error' ? { error: 'stream closed before the turn ended' } : {}),
+            // on a resumed conversation agy sums usage and turns over the
+            // whole conversation, not this run (N239)
+            num_turns: arg('--conversation') ? 2 : 1,
+            usage: arg('--conversation') ? usage(2 * 16747, 2 * 1964, 2 * 1648, 2 * 12988) : usage(16747, 1964, 1648, 12988),
+            ...(scenario === 'denied' ? { denied_actions: [{ action: 'command', display_name: 'Bash' }] } : {}),
+            ...(scenario === 'denied-key' ? { denied_actions: [{ action: 'command', display_name: 'Bash' }, { action: KEY_BODY, display_name: 'x' }] } : {}),
+          }),
+        ),
+        scenario === 'done-then-error' || scenario === 'answer-exit1' ? 1 : 0,
+        scenario === 'denied-key'
+          ? `${KEY_LINES[0]}\n`
+          : scenario === 'denied'
+          ? 'jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.\n'
+          : scenario === 'leak'
+            ? leakStderr
+            : '',
       )
     }
     if (cli === 'werkbank-relay') {

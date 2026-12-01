@@ -2,11 +2,11 @@
 // `$`), so building and parsing can be tested without processes; register.ts
 // does the starting.
 
-import { redact } from './protocol.ts'
+import { hasKeyBegin, redact } from './protocol.ts'
 
-export type BackendId = 'claude' | 'codex' | 'opencode' | 'werkbank'
+export type BackendId = 'claude' | 'codex' | 'opencode' | 'werkbank' | 'agy'
 
-export const BACKEND_IDS: readonly BackendId[] = ['claude', 'codex', 'opencode', 'werkbank']
+export const BACKEND_IDS: readonly BackendId[] = ['claude', 'codex', 'opencode', 'werkbank', 'agy']
 
 export type BackendSettings = {
   permissionMode: string
@@ -19,6 +19,8 @@ export type BackendSettings = {
   werkbankTokenFile?: string // `~` already resolved
   runTimeoutMin?: number // the worker's own run limit on the server
   isWindows?: boolean // relay runs on Windows: path rules for the token file (N64)
+  // agy only (contract 0001, Nachtrag 3): --sandbox, no network for commands (N227)
+  agySandbox?: boolean
 }
 
 // A failure while building the invocation: the run never starts.
@@ -108,6 +110,8 @@ export type RunOutcome = {
   usage: Usage
   error?: RunError
   remote?: RemoteRun
+  // actions agy refused because headless mode cannot ask (N233)
+  deniedActions?: string[]
 }
 
 export type ProcessResult = {
@@ -149,6 +153,7 @@ export const CHECKED_VERSIONS: Record<BackendId | 'ollama', string> = {
   opencode: '2.2.5',
   // expected, not yet checked against the built program (contract 0001, N46)
   werkbank: '0.1',
+  agy: '1.5.20',
   ollama: '0.40.13',
 }
 
@@ -762,7 +767,180 @@ export function remoteEndLine(r: RemoteRun): string | undefined {
 // failed or cancelled, or a state relay does not know (N171)
 export const isRemoteFailed = (r: RemoteRun) => WERKBANK_FAILED_STATES.includes(r.state) || !WERKBANK_STATES.includes(r.state)
 
-export const BACKENDS: Record<BackendId, Backend> = { claude, codex, opencode, werkbank }
+// ── agy (contract 0001, Nachtrag 3) ─────────────────────────────────────
+
+// relay's permissionMode → agy's --mode (N229). relay never passes
+// --dangerously-skip-permissions; `default` and anything unknown leave agy's
+// own default.
+const AGY_MODE: Record<string, string> = { acceptEdits: 'accept-edits', plan: 'plan', bypassPermissions: 'accept-edits' }
+
+// Claude rules → agy allow rules (N229). In agy 1.5.20 only `command(*)` and
+// the literal command matched (A-K7); a prefix rule is passed the way agy
+// documents it. Everything else is not applied.
+export function agyAllowRules(rules: readonly string[]): { allow: string[]; ignored: string[] } {
+  const allow: string[] = []
+  const ignored: string[] = []
+  for (const raw of rules) {
+    const rule = raw.trim()
+    // an empty rule is no rule (N244)
+    if (!rule) continue
+    if (rule === 'Bash' || rule === 'Bash(*)') {
+      allow.push('command(*)')
+      continue
+    }
+    // trimmed before the prefix check: `Bash(git status:* )` is a prefix (N244)
+    const inner = rule.match(/^Bash\((.+)\)$/)?.[1]?.trim()
+    const target = inner?.endsWith(':*') ? inner.slice(0, -2).trim() : inner
+    // a command holding a credential stays out of argv (N243)
+    if (!target || /[\r\n)]/.test(target) || redact(target) !== target) ignored.push(rule)
+    else allow.push(`command(${target})`)
+  }
+  return { allow: [...new Set(allow)], ignored }
+}
+
+// The one stdin line agy reads with --input-format stream-json (A-K2); the
+// protocol goes before the task on every run (N234).
+export function agyInput(protocol: string, task: string): string {
+  return `${JSON.stringify({ event: 'user', message: { role: 'user', content: `${protocol}\n\n---\n\n${task}` } })}\n`
+}
+
+// agy's input_tokens leave the cache hits out; relay's "in" counts them (A-K4).
+function agyUsage(v: unknown): Usage {
+  const u = obj(v)
+  const input = num(u.input_tokens)
+  const cached = num(u.cache_read_tokens)
+  return clean({
+    inputTokens: input === undefined && cached === undefined ? undefined : (input ?? 0) + (cached ?? 0),
+    cachedInputTokens: cached,
+    outputTokens: num(u.output_tokens),
+    reasoningTokens: num(u.thinking_tokens),
+  })
+}
+
+export function agyErrorKind(message: string): RunError['kind'] {
+  const m = message.toLowerCase()
+  if (/conversation\b.*\bnot found/.test(m)) return 'session-not-found'
+  if (/invalid model selection|not recognized as a known model/.test(m)) return 'model'
+  if (/not signed in/.test(m)) return 'auth'
+  return classifyError(message)
+}
+
+// The first value that is text with more than blanks, or undefined (N249, N252).
+const firstText = (...values: unknown[]) => values.find((v): v is string => typeof v === 'string' && v.trim() !== '')
+
+const agy: Backend = {
+  id: 'agy',
+  capabilities: { budgetUsd: false, presetSessionId: false, inProcessOwnsGuard: false, sandbox: true, usage: 'tokens', streamsEvents: true },
+  build(spec) {
+    // own entries only: `toString` or `constructor` map to nothing (N241)
+    const pm = spec.settings.permissionMode
+    const mode = Object.hasOwn(AGY_MODE, pm) ? AGY_MODE[pm] : undefined
+    // a model that could read as an option, has blanks or holds a credential
+    // never starts (N243, like werkbank's N32)
+    const model = spec.model
+    if (model) {
+      if (redact(model) !== model) throw new BuildError('agy got a model name that looks like a credential; give a name from `agy models`.', 'cli')
+      if (!model.trim() || model.startsWith('-') || /\s/.test(model)) {
+        throw new BuildError(`agy needs a model name from \`agy models\` without blanks that cannot read as an option, got ${JSON.stringify(model)}.`, 'cli')
+      }
+    }
+    const { allow } = agyAllowRules(spec.allowedTools)
+    // like werkbank: safe as a value and unchanged by the redaction (N242)
+    const sessionId = !spec.isNew && spec.sessionId && isSafeSession(spec.sessionId) ? spec.sessionId : undefined
+    // -p "" stays last: a flag after it breaks agy (A-K1). The task never
+    // goes into argv (N1, N226).
+    const argv = [
+      ...spec.bin,
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+      '--disable-slash-commands',
+      ...(mode ? ['--mode', mode] : []),
+      ...(spec.settings.agySandbox !== false ? ['--sandbox'] : []),
+      ...(model ? ['--model', model] : []),
+      ...(sessionId ? ['--conversation', sessionId] : []),
+      ...(allow.length ? ['--settings', JSON.stringify({ permissions: { allow } })] : []),
+      '-p',
+      '',
+    ]
+    return { argv, input: agyInput(spec.protocol, spec.task), env: {} }
+  },
+  onLine(line, acc) {
+    const [e] = jsonLines(line)
+    const su = obj(e?.step_update)
+    return e?.event === 'step_update' && su.state === 'DONE' && su.usage ? addUsage(acc, agyUsage(su.usage)) : acc
+  },
+  parse(r) {
+    let sessionId: string | undefined
+    let model: string | undefined
+    let result: Record<string, unknown> | undefined
+    let stepUsage: Usage = {}
+    let turns = 0
+    const texts = new Map<number, string>()
+    for (const e of jsonLines(r.stdout)) {
+      const su = obj(e.step_update)
+      // the first id of the event that is text with more than blanks; an
+      // empty or blank one hides no later one, an unsafe one keeps none
+      // (N242, N252)
+      const id = firstText(obj(e.init).conversation_id, e.conversation_id, su.conversation_id, obj(e.result).conversation_id)
+      if (!sessionId && id && isSafeSession(id)) sessionId = id
+      if (e.event === 'init') model ??= str(obj(e.init).model)
+      else if (e.event === 'step_update') {
+        if (su.step_type === 'agent_response' && typeof su.text_delta === 'string') {
+          const i = num(su.step_index) ?? -1
+          texts.set(i, (texts.get(i) ?? '') + su.text_delta)
+        }
+        if (su.state === 'DONE' && su.usage) stepUsage = addUsage(stepUsage, agyUsage(su.usage))
+        if (su.state === 'DONE' && su.step_type === 'user_input') turns++
+      } else if (e.event === 'result') result = obj(e.result)
+    }
+    // Only this run's steps: on a resumed conversation result.usage and
+    // num_turns are sums over the whole conversation (N239).
+    const usage: Usage = clean({ ...stepUsage, turns: turns || undefined })
+    if (model) usage.model = model
+    const answer =
+      (result ? str(result.response) : undefined) ??
+      [...texts.values()]
+        .map(t => t.trim())
+        .filter(Boolean)
+        .join('\n\n')
+    const status = result ? str(result.status) : undefined
+    let error: RunError | undefined
+    if (status === 'ERROR') {
+      // a blank error counts as missing (N251)
+      const msg = firstText(result?.error) || 'agy reported an error'
+      const extra = processFailure(r)
+      error = { kind: agyErrorKind(msg), message: extra ? `${cut(msg)} · ${extra}` : cut(msg) }
+    } else if (result && status !== 'SUCCESS') {
+      // the signal or read error goes with it, as with ERROR (N245)
+      const extra = processFailure(r)
+      // a blank status reads (none); the check above stays literal (N251)
+      const msg = cut(`agy ended with status ${firstText(status) || '(none)'}`)
+      error = { kind: 'unknown', message: extra ? `${msg} · ${extra}` : msg }
+    }
+    // a nonzero exit is a failure even when an answer came first (N26)
+    else error = cliFailure(r)
+    const deniedRaw = result?.denied_actions
+    const actions = Array.isArray(deniedRaw) ? (deniedRaw as unknown[]).map(d => str(obj(d).action)).filter((a): a is string => a !== undefined) : []
+    // a key marker anywhere in them, before any cut: none is shown (N240)
+    const isKeyInDenied = hasKeyBegin(actions.join('\n'))
+    // one line each, at most 60 characters with the ellipsis (N246)
+    const denied = actions
+      .map(a => a.replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+      .slice(0, 10)
+      .map(a => {
+        if (isKeyInDenied) return '(hidden)'
+        const s = redact(a)
+        return s.length > 60 ? `${s.slice(0, 59)}…` : s
+      })
+    return { answer, sessionId, usage: clean(usage), error, ...(denied.length ? { deniedActions: denied } : {}) }
+  },
+  versionArgv: bin => [...bin, '--version'],
+}
+
+export const BACKENDS: Record<BackendId, Backend> = { claude, codex, opencode, werkbank, agy }
 
 // ── shared helpers ──────────────────────────────────────────────────────
 
@@ -771,6 +949,14 @@ export function ignoredRules(id: BackendId, eff: { effort: string; allowedTools:
   if (id === 'claude') return []
   // werkbank passes model, tools and owns on; the worker has its own worktree (N33).
   if (id === 'werkbank') return [...(eff.effort ? ['effort'] : []), ...(eff.isolation === 'worktree' ? ['isolation'] : [])]
+  // agy: only Bash rules become allow rules; deny rules did not hold (N228, N229)
+  if (id === 'agy') {
+    return [
+      ...(agyAllowRules(eff.allowedTools).ignored.length ? ['allowedTools except Bash(...)'] : []),
+      ...(eff.disallowedTools.length ? ['disallowedTools'] : []),
+      ...(eff.effort ? ['effort'] : []),
+    ]
+  }
   const out: string[] = []
   if (eff.allowedTools.length) out.push('allowedTools')
   if (id === 'codex' && eff.disallowedTools.length) out.push('disallowedTools')
@@ -834,6 +1020,32 @@ export function liveLine(id: BackendId, line: string): string | undefined {
   const type = String(e.type ?? '')
   const part = obj(e.part)
   const short = (s: unknown) => cut(String(s ?? '').replace(/\s+/g, ' ').trim(), 160)
+  // agy: one line per tool start, tool error and finished step (N236)
+  if (id === 'agy') {
+    // a status that is no text, or blank, reads (none) (N253)
+    if (e.event === 'result') return `result: ${short(firstText(obj(e.result).status) || '(none)')}`
+    if (e.event !== 'step_update') return undefined
+    const su = obj(e.step_update)
+    const tool = obj(su.tool_info)
+    // empty, blank and non-text values hide no later one (N249)
+    const first = (...values: unknown[]) => firstText(...values) ?? ''
+    // the name is cut and redacted like the rest of the line (N247)
+    const name = short(first(su.tool_name, tool.name, su.step_type) || 'step')
+    if (su.state === 'ERROR') {
+      // an error may come as text or as { message } (N247)
+      return `✗ ${name}: ${short(first(su.error, obj(su.error).message, tool.error, obj(tool.error).message))}`
+    }
+    if (su.step_type === 'tool' && su.state === 'ACTIVE') {
+      const p = obj(tool.parameters)
+      // an empty CommandLine falls back to the path (N247, N249)
+      return `→ ${name}: ${short(first(p.CommandLine, p.Path))}`
+    }
+    if (su.state === 'DONE' && su.usage) {
+      const u = agyUsage(su.usage)
+      return `step done: ${tokens(u.inputTokens ?? 0)} in / ${tokens(u.outputTokens ?? 0)} out`
+    }
+    return undefined
+  }
   if (id === 'codex') {
     if (type === 'item.completed' || type === 'item.started') {
       const item = obj(e.item)

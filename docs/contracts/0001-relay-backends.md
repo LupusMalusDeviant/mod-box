@@ -1,6 +1,6 @@
 # Vertrag 0001: relay mit Backends je Rolle
 
-**Status:** abgenommen am 3. November 2026 (E1–E11 wie empfohlen, herdr gestrichen) · **Stand:** 13. November 2026, Nachtrag 1 (Abschnitt 14 und 14.1, N1–N28) abgenommen am 13. November 2026; Nachtrag 2 (Abschnitt 15, N29–N47, Backend `werkbank`) sowie Nachträge 2a (15.4, N48–N57) , 2b (15.5, N58–N67) und 2c (15.6, N68–N72) abgenommen am 18. November 2026; Nachtrag 2d (15.7, N73–N80) abgenommen am 19. November 2026; Nachtrag 2e (15.8, N81–N86) und 2f (15.9, N87–N93) abgenommen am 19. November 2026; Nachtrag 2g (15.10, N94–N98) abgenommen am 19. November 2026; Nachtrag 2h (15.11, N99–N106) , 2i (15.12, N107–N113), 2j (15.13, N114–N119), 2k (15.14, N120–N126), 2l (15.15, N127–N133), 2m (15.16, N134–N140), 2n (15.17, N141–N147), 2o (15.18, N148–N154), 2p (15.19, N155–N159), 2q (15.20, N160–N165), 2r (15.21, N166–N169), 2s (15.22, N170–N172), 2t (15.23, N173–N177), 2u (15.24, N178–N181), 2v (15.25, N182–N184), 2w (15.26, N185–N190), 2x (15.27, N191–N196) und 2y (15.28, N197–N203) abgenommen am 20. November 2026; Nachträge 2z (15.29, N204–N211), 2α (15.30, N212–N218) und 2β (15.31, N219–N223) abgenommen am 21. November 2026 · **Betrifft:** `plugins/relay` (heute 0.3.0)
+**Status:** abgenommen am 3. November 2026 (E1–E11 wie empfohlen, herdr gestrichen) · **Stand:** 13. November 2026, Nachtrag 1 (Abschnitt 14 und 14.1, N1–N28) abgenommen am 13. November 2026; Nachtrag 2 (Abschnitt 15, N29–N47, Backend `werkbank`) sowie Nachträge 2a (15.4, N48–N57) , 2b (15.5, N58–N67) und 2c (15.6, N68–N72) abgenommen am 18. November 2026; Nachtrag 2d (15.7, N73–N80) abgenommen am 19. November 2026; Nachtrag 2e (15.8, N81–N86) und 2f (15.9, N87–N93) abgenommen am 19. November 2026; Nachtrag 2g (15.10, N94–N98) abgenommen am 19. November 2026; Nachtrag 2h (15.11, N99–N106) , 2i (15.12, N107–N113), 2j (15.13, N114–N119), 2k (15.14, N120–N126), 2l (15.15, N127–N133), 2m (15.16, N134–N140), 2n (15.17, N141–N147), 2o (15.18, N148–N154), 2p (15.19, N155–N159), 2q (15.20, N160–N165), 2r (15.21, N166–N169), 2s (15.22, N170–N172), 2t (15.23, N173–N177), 2u (15.24, N178–N181), 2v (15.25, N182–N184), 2w (15.26, N185–N190), 2x (15.27, N191–N196) und 2y (15.28, N197–N203) abgenommen am 20. November 2026; Nachträge 2z (15.29, N204–N211), 2α (15.30, N212–N218) und 2β (15.31, N219–N223) abgenommen am 21. November 2026; Nachtrag 2γ (15.32, N224) abgenommen am 22. November 2026; Nachtrag 3 (Abschnitt 16, N225–N238, Backend `agy`), Nachtrag 3a (16.6, N239), Nachtrag 3b (16.7, N240–N248), Nachtrag 3c (16.8, N249–N250) und Nachtrag 3d (16.9, N251–N254) abgenommen am 30. November 2026 · **Betrifft:** `plugins/relay` (heute 0.3.0)
 
 Heute startet relay jeden Worker als `claude -p`. Künftig wählt jede Rolle ihr **Backend**: `claude`, `codex` oder `opencode`. Über opencode erreicht relay auch Ollama und OpenRouter. Warteschlange, Timeout, `owns`, Relay-Pakete und die drei Werkzeuge bleiben gleich. Neu sind die Backend-Schnittstelle, eine Schreibprüfung nach jedem Lauf, die gleich für alle Backends greift, Token-Angaben im Paket, Ollama als Ersatz-Verdichter und eine Warteschlange, die auf der Platte liegt.
 
@@ -1249,3 +1249,135 @@ Anmerkungen:
 - **N224 (mit Fake, `tests/werkbank.test.ts`):** Szenario `real-nulls`, ein `done` mit `"error": null` wie vom echten Programm. Das Paket bleibt `done`.
 
 **Stand (22. November 2026):** N224 umgesetzt. `claude plugin test plugins/relay`: 340 pass, 0 fail. Ohne die Änderung in `backends.ts` schlagen 4 Fälle fehl (336 pass, 4 fail): die beiden neuen N224-Fälle und die angepassten Fälle zu N69/N77 und N91. `claude plugin test .`: 498 pass, 0 fail.
+
+---
+
+## 16. Nachtrag 3 (30. November 2026): fünftes Backend `agy`
+
+**Status: abgenommen am 30. November 2026** (N225–N238 wie vorgeschlagen). Eine relay-Rolle mit `backend: "agy"` läuft als Google-Antigravity-CLI (`agy`) im Druckmodus auf dem PC, wie codex und opencode. Warteschlange, Pakete, Bereinigen (N2), Schreibprüfung (Abschnitt 4), Worktrees und die drei Werkzeuge gelten unverändert. Neue Fassung von relay: **0.6.0** (neues Backend, neue Einstellungen, nichts Bestehendes bricht).
+
+### 16.1 Geprüft am Rechner des Nutzers (30. November 2026)
+
+`agy` **1.5.20** unter `%LOCALAPPDATA%/agy/bin/agy.exe` (echte `.exe`, im `PATH` als `agy`). Jeder Punkt mit einem echten, kurzen Lauf (`gemini-4-neon-high`) in einem Wegwerf-Repo geprüft:
+
+| Nr. | Befund | Folge für relay |
+|---|---|---|
+| A-K1 | `-p` verlangt einen Wert und muss **hinter** allen Schaltern stehen (`--model` nach `-p` bricht mit Exit 2 ab). Mit `-p ""` und Text auf stdin: Fehler „empty prompt“ — **stdin im Textformat wird nicht gelesen.** | Aufgabe nicht als Argument (N1), sondern über `--input-format stream-json` (A-K2). |
+| A-K2 | `--input-format stream-json` (verlangt `--output-format stream-json` und `-p ""`) liest je Zeile eine Nachricht `{"event":"user","message":{"role":"user","content":"<text>"}}`; nach dem Ende von stdin endet agy nach dem Zug. | Aufgabe geht als **eine** solche Zeile auf stdin. |
+| A-K3 | Ausgabe JSONL: `{"event":"init","conversation_id",init:{model,cwd,tools,permission_mode}}`, je Schritt `{"event":"step_update",step_update:{conversation_id,step_index,state:"ACTIVE"\|"DONE"\|"ERROR",step_type:"user_input"\|"agent_response"\|"tool",tool_name?,tool_info?,text_delta?,usage?,error?}}`, am Ende `{"event":"result",result:{conversation_id,status:"SUCCESS"\|"ERROR",response,error?,num_turns,usage:{input_tokens,output_tokens,thinking_tokens,cache_read_tokens,total_tokens},denied_actions?,finished_reason?}}`. | Auslesen nach 16.2, N231. |
+| A-K4 | `usage.input_tokens` **ohne** Cache-Treffer (Schritt: 2 824 ein, 12 988 aus dem Cache); `output_tokens` **mit** Denk-Token (1 964 aus, davon 1 648 Denken); `total_tokens` = ein + aus. Die `usage` im `result` ist bei einer neuen Unterhaltung die Summe der Schritte (beim Fortsetzen nicht, siehe N239). | `inputTokens` = `input_tokens + cache_read_tokens` (wie codex: „in“ schließt „cached“ ein). |
+| A-K5 | `--conversation <id>` setzt fort (Kontext blieb erhalten, gleiche `conversation_id`). Eine unbekannte ID: Exit 1, `error: conversation "<id>" not found`. Die ID ist eine UUID und kann nicht vorab vergeben werden. `-c` heißt `--continue` (letzte Unterhaltung) und wird **nie** benutzt. | Session nach N230. |
+| A-K6 | Unbekanntes Modell: Exit 1, `invalid model selection … is not recognized as a known model`. `--model gemini-4-neon-high --effort low` bricht ab („conflicts with --effort“): die Stufe steckt im Modellnamen. | `effort` wird nicht übergeben (N228). |
+| A-K7 | Headless lehnt jeden Shell-Befehl ab, `result.denied_actions: [{action:"command",display_name:"Bash"}]`, stderr nennt `permissions.allow`. `--settings '{"permissions":{"allow":[…]}}'` wirkt — aber nur `command(*)` und der **wörtlich gleiche** Befehl (`command(git log -1 --oneline)`). `command(git log)`, `command(git log *)`, `command(git log*)` und `command(git log:*)` griffen **nicht**, obwohl agys eingebaute Hilfe `command(<binary_and_subcommand>)` als Präfix beschreibt. Eine Regel unter `permissions.deny` (`command(git status*)`) neben `allow: command(*)` griff ebenfalls **nicht**. | Abbildung nach N229; `disallowedTools` gilt als nicht angewandt. |
+| A-K8 | `--sandbox`: ein Befehl mit Netz scheitert („Could not resolve host“), `git push` also auch. Schreiben **außerhalb** des Arbeitsordners blieb aber möglich, mit Shell-Befehl (`git -C .. init`) und mit agys Schreibwerkzeug (`../outside2.txt`). | Sandbox immer an (N227), Schutz der `owns` nur durch die Schreibprüfung. |
+| A-K9 | `--mode plan` liest und plant, schreibt aber selbst bei „Reply pong“ einen Plan nach `~/.gemini/antigravity-cli/brain/<id>/implementation_plan.md`, außerhalb des Projekts. | Die Schreibprüfung sieht das nicht (liegt außerhalb des Repos); steht unter Grenzen. |
+| A-K10 | `agy --version` gibt `1.5.20` aus, `agy models` listet u. a. `gemini-4-neon-high`. | Geprüfte Fassung `1.5.20`, Hauptfassung `1`. |
+
+### 16.2 Änderungen
+
+| Nr. | Änderung | Ersetzt / ergänzt |
+|---|---|---|
+| N225 | `BackendId` = `… \| 'agy'`; `BACKEND_IDS`, `BACKENDS`, `worker_send.backend`, `defaultBackend` und `CHECKED_VERSIONS` (`agy: '1.5.20'`) bekommen `agy`. | 1, 2.1, 7.4, 8 |
+| N226 | **Aufruf** (`build`), ohne Shell, feste Reihenfolge (Regressionstest):<br>`agy --input-format stream-json --output-format stream-json --disable-slash-commands [--mode <modus>] [--sandbox] [--model m] [--conversation <id>] [--settings <json>] -p ""`<br>stdin: genau eine Zeile `{"event":"user","message":{"role":"user","content":<inhalt>}}` plus Zeilenumbruch. `-p ""` steht immer zuletzt (A-K1). `--disable-slash-commands`, damit eine Aufgabe, die mit `/` beginnt, keinen Befehl oder Skill auslöst. Die Aufgabe steht nie in `argv` (N1). | 2.4, 3 |
+| N227 | **Sandbox:** Einstellung `agySandbox`, Standard **an** → `--sandbox` (Netz für Befehle aus, damit auch `git push`, A-K8). Sie sperrt **nicht** das Schreiben außerhalb des Ordners; `worker_status` sagt das nicht eigens, die README schon. | 4.2 D, 4.3 |
+| N228 | **Rollen-Angaben:** `model` → `--model` (Format wie `agy models`, z. B. `gemini-4-neon-high`); ohne Modell gilt agys eigener Standard. `effort` wird **nicht** übergeben (die Stufe steckt im Modellnamen, A-K6) → `worker_status`: `· ignoriert: effort`, wenn gesetzt. `maxBudgetUsd` gibt es nicht (Token-Grenze 5.2 gilt). `isolation: "worktree"` gilt wie bei codex (Arbeitsordner = Prozess-`cwd`). | 2.4 |
+| N229 | **Rechte:** `permissionMode` → `--mode`: `acceptEdits` → `accept-edits`, `plan` → `plan`, `default` → kein `--mode` (agys Standard), `bypassPermissions` → `accept-edits` (relay setzt **nie** `--dangerously-skip-permissions`, wie es bei codex nie den Sandbox-Bypass setzt). `allowedTools`: `Bash` und `Bash(*)` → `command(*)`; `Bash(<befehl>)` → `command(<befehl>)` (wirkt nur für genau diesen Befehl, A-K7); `Bash(<präfix>:*)` → `command(<präfix>)` (so, wie agy es beschreibt; im Test griff es nicht). Gibt es Regeln, geht `--settings {"permissions":{"allow":[…]}}` mit. Andere `allowedTools` und **alle** `disallowedTools` werden nicht angewandt → `worker_status`: `· ignoriert: allowedTools except Bash(...)` bzw. `· ignoriert: disallowedTools`. Ein Wert einer Regel mit Zeilenumbruch oder `)` wird nicht übersetzt und zählt als ignoriert. | 2.4, 4.3 |
+| N230 | **Session:** `presetSessionId: false`; relay übernimmt `conversation_id` aus dem ersten Ereignis, das sie trägt (`init`), nur wenn `isSafeId`. Fortsetzen mit `--conversation <id>` nur bei sicherer ID (N1), sonst neu. Fehler „conversation … not found“ → `kind: 'session-not-found'` mit dem Verhalten aus 3.2 (Session vergessen, nicht selbst neu starten). | 3.2 Fehler |
+| N231 | **Auslesen** (`parse`): Antwort = `result.response`; fehlt das `result` (Absturz), die zusammengesetzten `text_delta` der Schritte `agent_response`. Verbrauch aus `result.usage`: `inputTokens` = `input_tokens + cache_read_tokens`, `cachedInputTokens` = `cache_read_tokens`, `outputTokens` = `output_tokens`, `reasoningTokens` = `thinking_tokens`, `turns` = `num_turns`, `model` aus `init.model`; ohne `result` die Summe der `usage` aus `step_update` mit `state: "DONE"`. `costUsd` meldet agy nicht (`usage: 'tokens'`). | 2.1, 5.1 |
+| N232 | **Fehlerarten:** `result.status: "ERROR"` mit `error` → Meldung gekürzt und bereinigt; Art: „conversation … not found“ → `session-not-found`, „invalid model selection“ / „not recognized as a known model“ → `model`, „not signed in“ / Anmeldung (wie `classifyError`) → `auth`, sonst `unknown`. Ein `step_update` mit `state: "ERROR"` allein ist **kein** Lauffehler (ein abgelehntes Werkzeug, der Agent macht weiter). Exit ≠ 0 ohne `ERROR` im `result` → `cli` mit stderr (wie codex, N26); Fehler nach dem Paket macht `done` zu `partial` (N26). Ein anderer `status` als `SUCCESS`/`ERROR` → `unknown` „agy ended with status <s>“. | 2.1 `RunError`, N26 |
+| N233 | **Abgelehnte Aktionen:** `RunOutcome` bekommt optional `deniedActions?: string[]` (die `action`-Werte aus `result.denied_actions`, bereinigt, je höchstens 60 Zeichen, höchstens 10). Das Paket nennt sie unter `risks`: `agy denied <n> action(s) it could not ask for: <liste>; allow commands with allowedTools Bash(<command>)`. Der Status bleibt. | 2.1 `RunOutcome` |
+| N234 | **Protokoll:** agy hat keinen Schalter für einen System-Prompt. relay stellt `protocolPrompt(...)` der Aufgabe voran: `<protocol>\n\n---\n\n<aufgabe>` als Inhalt der stdin-Nachricht, bei **jedem** Lauf (auch beim Fortsetzen; die Regeln für den ```relay-Block sollen nicht aus dem Kontext fallen). Eigene Agenten-Dateien (`.agents/agents/`) legt relay **nicht** an: das wären Dateien im Projekt des Nutzers. N20 gilt unverändert (der volle Brief steht dann in der Aufgabe). | 2.4 `protocol` |
+| N235 | **Fähigkeiten:** `budgetUsd: false`, `presetSessionId: false`, `inProcessOwnsGuard: false`, `sandbox: true`, `usage: 'tokens'`, `streamsEvents: true`. `onLine` summiert die `usage` der `step_update` mit `state: "DONE"`, damit greift `maxTokensPerRun`. | 2.1, 5.2 |
+| N236 | **Live-Protokoll:** je `step_update` eine Zeile: Werkzeug `→ <tool_name>: <CommandLine bzw. Path>` (ACTIVE), `✗ <tool_name>: <error.message>` (ERROR), `step done: <ein> in / <aus> out` (DONE mit `usage`); `text_delta` nicht (Rauschen); `result` → `result: <status>`. Bereinigt wie alle Zeilen. | 9 |
+| N237 | **Einstellungen** (`plugin.json`, `userConfig`): `agyBin` – Standard `agy`, wie 2.5; `agySandbox` – Standard an (N227). Die Beschreibung von `maxTokensPerRun` nennt agy mit. | 8 |
+| N238 | **Fassung in `worker_status`:** `agy --version` wie bei den anderen (Abschnitt 1, Warnung bei anderer Hauptfassung als `1`). | 1 |
+
+### 16.3 Grenzen (bewusst nicht gelöst)
+
+- **Präfix-Regeln für Befehle** greifen in 1.5.20 nicht (A-K7). Eine Rolle, die z. B. Tests laufen lassen soll, braucht den wörtlichen Befehl in `allowedTools` oder `Bash(*)` (= `command(*)`, alle Befehle, Netz durch die Sandbox gesperrt).
+- **Kein Schutz der `owns` im Lauf:** Die Sandbox sperrt nur das Netz (A-K8). Schreiben außerhalb meldet die Schreibprüfung nach dem Lauf (Option A); außerhalb des Repos (z. B. agys Pläne unter `~/.gemini/…`, A-K9) sieht sie nichts.
+- **Abbruch beim Timeout:** wie bei allen Backends nur hartes Beenden (V5).
+- **Anmeldung:** relay fasst agys Anmeldung nicht an; ein abgemeldetes agy ergibt `auth`. Die genaue Meldung ist ungeprüft (Abmelden hätte die Sitzung des Nutzers gestört); erkannt wird sie über „not signed in“ und `classifyError`.
+
+### 16.4 Tests (`claude plugin test plugins/relay`)
+
+- **Gefälschtes `agy`** in `tests/fakes.ts`, erkannt an `agy` im ersten argv-Eintrag. Format nach A-K3 (aus den echten Läufen oben). Szenarien: `ok`, `no-packet`, `error` (`status: ERROR`), `auth`, `session-not-found`, `model` (unbekanntes Modell), `crash`, `hang`, `slow-tokens`, `write-outside`, `done-then-error`, `answer-exit1`, `denied` (`denied_actions` mit `command`), `leak`.
+- **Rein (`hooks/backends.test.ts`):** argv neu/fortsetzen in fester Reihenfolge, `-p ""` zuletzt, kein `--effort`, unsichere Session → kein `--conversation`, stdin-Zeile ist gültiges JSON mit Protokoll vor der Aufgabe, Modus-Abbildung aller vier `permissionMode`, Regel-Übersetzung samt ignorierter Regeln, `--sandbox` an/aus; `parse` für Antwort, Token-Summe (Cache eingerechnet), Session aus `init`, jede Fehlerart, `step_update`-ERROR kein Lauffehler, fehlendes `result`, `denied_actions`; `liveLine` je Ereignisart; `ignoredRules('agy', …)`.
+- **Mit Fake (`tests/agy.test.ts`):** Paket kommt an, Session geht an den nächsten Lauf (`--conversation`), Session weg → vergessen, `denied` unter `risks`, Schreibprüfung meldet `write-outside`, Token-Grenze stoppt, Timeout, `worker_status` mit Fassung und ignorierten Regeln.
+
+### 16.5 Plan
+
+| Nr. | Schritt | Marke |
+|---|---|---|
+| A-P1 | Nachtrag 3 abnehmen | [braucht Nutzer/Unreal/Hardware] |
+| A-P2 | Backend, Einstellungen, Fake, Tests nach 16.2 und 16.4; README, Skill `relay-orchestrator`, CHANGELOG; Fassung 0.6.0 | [Claude-prüfbar] |
+| A-P3 | Echter Rauchtest: relay-Rolle mit `backend: "agy"`, `model: "gemini-4-neon-high"`, ein Auftrag mit Paket und ein Fortsetzen | [Claude-prüfbar] (kostet Token, braucht agys Anmeldung) |
+
+### 16.6 Nachtrag 3a (30. November 2026): Verbrauch beim Fortsetzen
+
+**Status: abgenommen am 30. November 2026** (N239 wie vorgeschlagen). Der Rauchtest (A-P3) zeigte: **Beim Fortsetzen meldet agy in `result.usage` und `result.num_turns` die Summe der ganzen Unterhaltung**, nicht die des Laufs. Geprüft am dritten Lauf einer Unterhaltung: die Schritte dieses Laufs 2 892 Eingabe-, 25 Ausgabe-, 14 003 Cache-Token; `result.usage` 22 439 / 1 371 / 40 548, `num_turns` 3. A-K4 („die `usage` im `result` ist die Summe der Schritte“) gilt nur für eine neue Unterhaltung. Nach N231 würde relay jeden fortgesetzten Lauf zu hoch zählen und die Summe je Rolle mehrfach.
+
+| Nr. | Änderung | Ersetzt / ergänzt |
+|---|---|---|
+| N239 | **Verbrauch je Lauf nur aus den Schritten.** relay nimmt immer die Summe der `usage` aus `step_update` mit `state: "DONE"` dieses Laufs (Abbildung wie N231: Eingabe samt Cache, Denk-Token als `reasoningTokens`). `turns` ist die Anzahl der `step_update` mit `step_type: "user_input"` und `state: "DONE"` (je Nachricht einer). `result.usage` und `result.num_turns` verwendet relay nicht. Bei einer neuen Unterhaltung ergibt das dieselben Zahlen wie bisher (A-K4). | N231 (Verbrauch) |
+
+**Tests:** Das gefälschte `agy` meldet beim Fortsetzen (`--conversation`) eine über die Unterhaltung summierte `result.usage` und `num_turns: 2`. Rein: ein fortgesetzter Lauf mit summiertem `result` ergibt den Verbrauch der Schritte; mit Fake: das Paket des zweiten Laufs und die Summe in `worker_status` zählen jeden Lauf einmal.
+
+**Stand (30. November 2026):** N225–N239 umgesetzt, relay 0.6.0. `claude plugin test plugins/relay`: 364 pass, 0 fail (24 neue Fälle: 12 rein in `hooks/backends.test.ts`, 12 mit Fake in `tests/agy.test.ts`). Mit dem Stand vor N239 schlagen genau die beiden N239-Fälle fehl (362 pass, 2 fail). **A-P3 erledigt:** Der Code dieses Stands (`build` → echter `agy`-Prozess 1.5.20 → `parse` → `parsePacket`) lief mit `gemini-4-neon-high` in einem Wegwerf-Repo: Lauf 1 neu (Paket `done`, die Freigabe `Bash(git log -1 --oneline)` griff, 29,7k ein / 1,2k aus), Lauf 2 mit `--conversation` (gleiche Session, Codewort aus Lauf 1 erinnert, 16,6k ein / 331 aus, nur dieser Lauf gezählt), keine Datei geschrieben. Nicht im echten Lauf geprüft: der Weg über `worker_send` in einer laufenden Claude-Session (braucht die installierte Fassung 0.6.0) und die Meldung eines abgemeldeten agy (`auth`, 16.3).
+
+### 16.7 Nachtrag 3b (30. November 2026): Befunde aus dem Gemini-Review von `32fa950`
+
+**Status: abgenommen am 30. November 2026** (N240–N248 wie vorgeschlagen). Ein Review mit Gemini über agy (`gemini-4-neon-high`, Planmodus, Sandbox) fand 9 Befunde: 1 hoch, 4 mittel, 4 niedrig. Alle werden als echt eingestuft, alle liegen im Code zu Nachtrag 3. Entschieden vom Nutzer am 30. November 2026: alle beheben. „Befund“ nennt die Nummer im Review.
+
+| Nr. | Änderung | Ersetzt / ergänzt | Befund |
+|---|---|---|---|
+| N240 | **Abgelehnte Aktionen fallen unter die Schlüssel-Regel.** (a) Steht in einer der rohen `denied_actions`-Angaben ein Schlüssel-Marker (`hasKeyBegin` über alle Angaben zusammen, vor jedem Kürzen), gibt `parse` keine Werte weiter: jede Angabe wird `(hidden)`. (b) Sieht relay im Lauf einen Schlüssel-Marker (N120, N127), wird in `withoutKeyTexts` ebenso jede Angabe `(hidden)`; die Anzahl bleibt. | N233, N127, N141 | hoch 1 |
+| N241 | **Modus-Abbildung nur über eigene Schlüssel.** `permissionMode` wird nur abgebildet, wenn es ein eigener Eintrag der Tabelle ist (`acceptEdits`, `plan`, `bypassPermissions`); jeder andere Wert, auch `toString` oder `constructor`, lässt `--mode` weg. | N229 | mittel 2 |
+| N242 | **Session-ID wie bei werkbank geprüft.** Fortsetzen und Übernehmen nur mit `isSafeSession` (sicher als Wert **und** von der Bereinigung unverändert, N72). Eine leere `conversation_id` zählt als fehlend und verdeckt keine spätere Angabe desselben Ereignisses. | N230 | mittel 3 |
+| N243 | **Modell und Freigaben vor dem Start geprüft.** Ein `model`, das leer ist, mit `-` beginnt, Leerraum enthält oder von der Bereinigung verändert wird, weist relay vor dem Start ab (`BuildError`, `kind: 'cli'`, Lauf `failed`, „Worker was not started: …“, Session bleibt; wie N32). Eine `Bash(...)`-Regel, deren Befehl die Bereinigung verändert, wird nicht übersetzt und zählt als ignoriert; ihr Wert steht nirgends. | N228, N229 | mittel 4 |
+| N244 | **Regeln vor dem Prüfen gekürzt.** Der Inhalt von `Bash(...)` wird vor der Prüfung auf `:*` an beiden Enden gekürzt (`Bash(git status:* )` → `command(git status)`); `Bash(:* )` wird ignoriert wie `Bash(:*)`. Leere Regeln werden übergangen. | N229 | mittel 5 |
+| N245 | **Ein unbekannter `status` behält Signal und Lesefehler.** Wie bei `ERROR` (N232) hängt relay an „agy ended with status …“ ` · ended by signal …` bzw. ` · reading the output failed: …` an. | N232 | niedrig 6 |
+| N246 | **Abgelehnte Aktionen einzeilig, höchstens 60 Zeichen samt „…“.** Leerraum wird zu einem Leerzeichen, vorn und hinten gekürzt; leere Angaben entfallen; eine längere Angabe wird auf 59 Zeichen plus „…“ gekürzt (wie N223). | N233 | niedrig 7 |
+| N247 | **`live.log`-Zeilen von agy robust.** Der Werkzeugname wird gekürzt und bereinigt wie jeder andere Text der Zeile; ein Fehler als Text (statt `{message}`) wird gezeigt; ein leeres `CommandLine` fällt auf `Path` zurück. | N236 | niedrig 8 |
+| N248 | **Testlücken geschlossen** (siehe unten). | 16.4 | niedrig 9 |
+
+**Tests:** je Zeile mindestens ein Fall, der mit `32fa950` fehlschlägt (N248 ergänzt nur Tests):
+- **N240:** rein: Schlüssel über drei `denied_actions`-Angaben verteilt → nur `(hidden)`; mit Fake (Szenario `denied-key`): ein Schlüssel-Marker auf stderr und ein Schlüsselteil in `denied_actions` → weder Paket noch Bericht noch `packet.json` enthält ihn.
+- **N241:** `permissionMode: "toString"` und `"constructor"` → kein `--mode`, argv besteht nur aus Text.
+- **N242:** `conversation_id` `token:abcdef0123456789abcd` wird nicht übernommen und nicht fortgesetzt; `init.conversation_id: ""` neben einer echten Angabe auf oberster Ebene → die echte gilt.
+- **N243:** `model` `--dangerously-skip-permissions`, `gemini 4`, `token=…` → `BuildError` `cli`; mit Fake: Lauf `failed`, nicht gestartet; `Bash(curl -H "Authorization: Bearer …")` steht nicht in argv.
+- **N244:** `Bash(git status:* )` → `command(git status)`; `Bash(:* )` und `'  '` → ignoriert bzw. übergangen.
+- **N245:** `status: CANCELLED` mit `signal` bzw. `streamError`.
+- **N246:** 80 Zeichen → 60 samt „…“; Zeilenumbruch → Leerzeichen; nur Leerraum → entfällt.
+- **N247:** Werkzeugname mit Zeilenumbruch und Zugangsdaten; Fehler als Text; `CommandLine: ""` mit `Path`.
+- **N248 (nur Tests, bestehen auch mit `32fa950`):** volle argv-Reihenfolge mit allen Schaltern; Zeilenumbruch in einer `Bash(...)`-Regel; mit Fake die Szenarien `no-packet` (Ersatz-Verdichter), `error`, `crash`, `answer-exit1`, `leak-error` (auch `001.full.md` ohne Zugangsdaten), `isolation: "worktree"` (Arbeitsordner des Prozesses) und ein Brief mit Zugangsdaten (nicht in argv, voll in der Aufgabe auf stdin).
+
+**Stand (30. November 2026):** N240–N248 umgesetzt. `claude plugin test plugins/relay`: 380 pass, 0 fail (16 neue Fälle: 9 rein in `hooks/backends.test.ts`, 7 mit Fake in `tests/agy.test.ts`, neues Fake-Szenario `denied-key`). Mit dem Code von `32fa950` und den neuen Tests: 369 pass, 11 fail, nämlich je ein reiner Fall zu N240–N247, der angepasste N233-Fall (Kürzung auf 60 samt „…“, N246) und die beiden Fake-Fälle zu N240 und N243; die Fälle zu N248 bestehen dort schon, wie vorgesehen.
+
+### 16.8 Nachtrag 3c (30. November 2026): Befunde aus dem zweiten Gemini-Review (`055eeeb...f6322ec`)
+
+**Status: abgenommen am 30. November 2026** (N249–N250 wie vorgeschlagen). Das zweite Review mit Gemini über agy (`gemini-4-neon-high`) fand keine Befunde mit hoher oder mittlerer Schwere, aber 4 niedrige: einen im Code, drei Testlücken. Entschieden vom Nutzer am 30. November 2026: alle vor dem Push beheben.
+
+| Nr. | Änderung | Ersetzt / ergänzt | Befund |
+|---|---|---|---|
+| N249 | **Leere Angaben verdecken in `live.log` keine Ersatzangabe.** Für den Werkzeugnamen (`tool_name` → `tool_info.name` → `step_type` → `step`), den Fehlertext (`error` als Text → `error.message` → `tool_info.error` als Text → `tool_info.error.message`) und den Gegenstand (`CommandLine` → `Path`) gilt jeweils die erste Angabe, die ein Text mit Inhalt außer Leerraum ist. Leere Texte, Leerraum und Werte, die kein Text sind, werden übergangen. | N247 | niedrig 1 |
+| N250 | **Testlücken geschlossen:** (a) Ein abgewiesener Modellname (N243) lässt die Session der Rolle bestehen, der nächste Auftrag mit gültigem Modell setzt sie fort, und ein Modellname mit Zugangsdaten steht weder im Bericht noch in `packet.json`. (b) `status: "ERROR"` mit Signal bzw. Lesefehler behält Art und Zusatz; ein `result` ohne `status` ergibt „agy ended with status (none)“. (c) Bei einem Schlüssel in den abgelehnten Aktionen wird **jede** Angabe „(hidden)“ (N240 b); der Zugangsdaten-Test prüft auch `001.full.md`. | N240, N243, N245 | niedrig 2–4 |
+
+**Tests:** N249 mit je einem reinen Fall, der mit `f6322ec` fehlschlägt (leerer `tool_name`, leerer `error` neben `tool_info.error`, `CommandLine` aus Leerraum, `message`, das kein Text ist). N250 ergänzt nur Tests; sie bestehen auch mit `f6322ec`.
+
+**Stand (30. November 2026):** N249–N250 umgesetzt. `claude plugin test plugins/relay`: 383 pass, 0 fail (3 neue Fälle: N249 und N250 b rein in `hooks/backends.test.ts`, N250 a mit Fake in `tests/agy.test.ts`; zwei bestehende Fake-Fälle prüfen schärfer, N250 c). Mit dem Code von `f6322ec` schlägt genau der N249-Fall fehl (382 pass, 1 fail); die N250-Fälle bestehen dort schon, wie vorgesehen.
+
+### 16.9 Nachtrag 3d (30. November 2026): Befunde aus dem dritten Gemini-Review (`055eeeb...4346a49`)
+
+**Status: abgenommen am 30. November 2026** (N251–N254 wie vorgeschlagen). Das dritte Review mit Gemini über agy (`gemini-4-neon-high`) fand keine Befunde mit hoher oder mittlerer Schwere, aber 4 niedrige: Randfälle mit leeren oder nur aus Leerraum bestehenden Feldern. PR 44 wurde trotzdem geöffnet; der Nutzer hat am 30. November 2026 entschieden, die vier im selben PR zu beheben.
+
+| Nr. | Änderung | Ersetzt / ergänzt | Befund |
+|---|---|---|---|
+| N251 | **Leerer Status und leerer Fehler in `parse`.** Ein `result.status`, der leer ist oder nur aus Leerraum besteht, heißt in der Meldung „(none)“: „agy ended with status (none)“. Ein `result.error` aus Leerraum bei `status: "ERROR"` zählt als fehlend: „agy reported an error“. Die Prüfung auf `ERROR` und `SUCCESS` bleibt wörtlich (ein `"SUCCESS "` ist kein Erfolg). | N232, N245, N250 b | niedrig 1 |
+| N252 | **Eine Session-ID aus Leerraum verdeckt keine spätere.** Von den Angaben eines Ereignisses (`init.conversation_id`, `conversation_id`, `step_update.conversation_id`, `result.conversation_id`) gilt die erste, die ein Text mit Inhalt außer Leerraum ist. Ist diese unsicher (N242), übernimmt relay **keine**: über eine unsichere Angabe wird nicht hinweggegangen. | N242 | niedrig 2 |
+| N253 | **`live.log` bei `result` ohne Textstatus.** Die Zeile heißt dann „result: (none)“ statt „result: [object Object]“ oder „result: “. | N236, N249 | niedrig 3 |
+| N254 | **Testlücke zu N240 (a) geschlossen:** Ein Schlüssel-Marker im 11. Eintrag von `denied_actions` sowie einer hinter Zeichen 60 einer Angabe machen alle gezeigten Angaben zu „(hidden)“. | N240 | niedrig 4 |
+
+**Tests:** N251–N253 mit je einem reinen Fall in `hooks/backends.test.ts`, der mit `4346a49` fehlschlägt. N254 ergänzt nur einen Test; er besteht auch mit `4346a49`.
+
+**Stand (30. November 2026):** N251–N254 umgesetzt. `claude plugin test plugins/relay`: 387 pass, 0 fail (4 neue reine Fälle in `hooks/backends.test.ts`). Mit dem Code von `4346a49` schlagen genau die Fälle zu N251, N252 und N253 fehl (384 pass, 3 fail); der N254-Fall besteht dort schon, wie vorgesehen. Die CI von PR 44 auf `4346a49` war grün (Lauf 46407315151, Ubuntu und Windows).

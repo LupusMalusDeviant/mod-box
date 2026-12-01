@@ -136,6 +136,9 @@ const config = {
   codexSandbox: 'workspace-write' as 'workspace-write' | 'read-only',
   opencodeBin: 'opencode',
   opencodeStandalone: true,
+  agyBin: 'agy',
+  // --sandbox for agy workers: no network for their commands (N227)
+  agySandbox: true,
   writeCheck: 'report' as 'report' | 'off',
   isolation: 'shared' as Isolation,
   maxTokensPerRun: 0,
@@ -576,6 +579,7 @@ function effective(role: Role, def: RoleDef | undefined) {
 
 function binOf(id: BackendId) {
   if (id === 'werkbank') return parseBin(config.werkbankBin, 'werkbank-relay')
+  if (id === 'agy') return parseBin(config.agyBin, 'agy')
   return parseBin(id === 'codex' ? config.codexBin : id === 'opencode' ? config.opencodeBin : config.claudeBin, id)
 }
 
@@ -1099,6 +1103,7 @@ async function start($: EngineInterface, job: QueuedJob, role: Role, run: number
             maxBudgetUsd: config.maxBudgetUsd,
             codexSandbox: config.codexSandbox,
             opencodeStandalone: config.opencodeStandalone,
+            agySandbox: config.agySandbox,
             tmpDir: absolute(relayPath('tmp')),
             ...(isRemote
               ? {
@@ -1567,7 +1572,7 @@ const RELAY_FENCE = /```relay\s*\n[\s\S]*?```/g
 const fencesIn = (text: string) => [...text.matchAll(RELAY_FENCE)].length
 function withoutKeyTexts(r: RunResult): RunResult {
   const { outcome, proc } = r
-  const texts = [proc.stderr, outcome.answer, outcome.error?.message, outcome.remote?.reason]
+  const texts = [proc.stderr, outcome.answer, outcome.error?.message, outcome.remote?.reason, ...(outcome.deniedActions ?? [])]
   // the run-wide verdict counts too, not only these fields (N127)
   if (!proc.isKeySeen && !texts.some(t => t && hasKeyBegin(t))) return r
   return {
@@ -1581,6 +1586,8 @@ function withoutKeyTexts(r: RunResult): RunResult {
       // session or starts fresh; numbers stay (N141)
       sessionId: undefined,
       usage: { ...outcome.usage, model: undefined },
+      // agy's denied actions are free text too: only their count stays (N240)
+      ...(outcome.deniedActions ? { deniedActions: outcome.deniedActions.map(() => '(hidden)') } : {}),
       // every free text of the werkbank job goes too; state, commit ids and
       // numbers stay; without its file list the write check is incomplete
       // (N135)
@@ -1714,6 +1721,12 @@ async function finish($: EngineInterface, raw: RunResult) {
     }
   }
 
+  // agy refused what headless mode could not ask for; the status stays (N233)
+  if (outcome.deniedActions?.length) {
+    packet.risks.push(
+      `agy denied ${outcome.deniedActions.length} action(s) it could not ask for: ${outcome.deniedActions.join(', ')}; allow commands with allowedTools Bash(<command>)`,
+    )
+  }
   if (r.check) applyWriteCheck(packet, r.check, { isLiteral: r.id === 'werkbank' })
   // Without git the check is skipped; that is said once per session (N27).
   if (r.check && !r.check.checked && !r.check.incomplete?.length && r.work.git.state === 'no' && !isNoGitNoticed) {
@@ -2231,6 +2244,8 @@ export const register: Register = (on, options) => {
   config.codexSandbox = str('codexSandbox', config.codexSandbox) === 'read-only' ? 'read-only' : 'workspace-write'
   config.opencodeBin = str('opencodeBin', config.opencodeBin)
   config.opencodeStandalone = bool('opencodeStandalone', config.opencodeStandalone)
+  config.agyBin = str('agyBin', config.agyBin)
+  config.agySandbox = bool('agySandbox', config.agySandbox)
   config.writeCheck = str('writeCheck', config.writeCheck) === 'off' ? 'off' : 'report'
   config.isolation = str('isolation', config.isolation) === 'worktree' ? 'worktree' : 'shared'
   config.maxTokensPerRun = num('maxTokensPerRun', config.maxTokensPerRun)
@@ -2315,7 +2330,7 @@ export const register: Register = (on, options) => {
       name: 'worker_send',
       isDeferred: false,
       description:
-        'Send a task to a persistent worker session (its own Claude Code, Codex or OpenCode session, started via CLI, or a Claude session on the Werkbank servers with backend werkbank). ' +
+        'Send a task to a persistent worker session (its own Claude Code, Codex, OpenCode or Antigravity (agy) session, started via CLI, or a Claude session on the Werkbank servers with backend werkbank). ' +
         'Returns immediately; the worker runs in the background (or waits in the queue) and its compact relay packet arrives later. ' +
         'The same role keeps its context across tasks unless fresh is true. Roles may be predefined in the roles file; ' +
         'brief/owns/model/effort/tools/backend/isolation given here are stored for the role and win over the file.',
@@ -2326,7 +2341,7 @@ export const register: Register = (on, options) => {
           task: { type: 'string', description: 'The task, self-contained: what to do and what done looks like.' },
           brief: { type: 'string', description: 'Standing role description; stored.' },
           owns: { type: 'array', items: { type: 'string' }, description: 'Paths this role may write; stored and enforced.' },
-          model: { type: 'string', description: 'Model for this role in the format of its backend (opencode: provider/model); stored.' },
+          model: { type: 'string', description: 'Model for this role in the format of its backend (opencode: provider/model; agy: e.g. gemini-4-neon-high); stored.' },
           effort: { type: 'string', enum: ['default', 'low', 'medium', 'high', 'xhigh', 'max'], description: 'Effort for this role; stored.' },
           allowedTools: { type: 'array', items: { type: 'string' }, description: 'Tool rules allowed without asking; stored.' },
           disallowedTools: { type: 'array', items: { type: 'string' }, description: 'Tool rules the role may never use; stored.' },
