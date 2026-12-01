@@ -233,6 +233,27 @@ describe('Codebase Map: features in the prompt', () => {
     expect(mentionHint(map, 'Docs/blueprints/auth.md', 'en')).toBe(null)
   })
 
+  // A map from before the slug rule may still lie in the state when a prompt hook reads it.
+  test('a feature whose slug is a path gets no suggestion and no line; a folder the map cannot have found is not used', () => {
+    const bad = { ...MAP, features: [{ ...MAP.features[0]!, slug: '../../secret' }, MAP.features[1]!] }
+    expect(featureSuggestions(bad, '@', 'en').map(r => r.text)).toEqual(['@docs/blueprints/storage.md'])
+    expect(mentionHint(bad, 'src/auth/login.ts', 'en')).toBe(null)
+    expect(mentionHint(bad, 'src/store/disk.ts', 'en')).toMatch(/Blueprint: docs\/blueprints\/storage\.md/)
+    for (const dir of ['../..', 'src', 'docs/blueprints/../..', '']) {
+      const map = { ...MAP, dir }
+      expect(featureSuggestions(map, '@au', 'en')[0]!.text).toBe('@docs/blueprints/auth.md')
+      expect(mentionHint(map, 'src/auth/login.ts', 'en')).toMatch(/Blueprint: docs\/blueprints\/auth\.md/)
+    }
+  })
+
+  // The blueprint file is itself a file of a feature here: only the exception keeps the line away.
+  test('a mentioned blueprint gets no line, even when a feature claims the folder it lies in', () => {
+    const map = { ...MAP, features: [...MAP.features, { slug: 'docs', name: 'Docs', summary: 'the written part', files: ['docs/', 'Docs/'], deps: [], globs: [], role: 'domain' as const }] }
+    expect(mentionHint(map, 'docs/guide.md', 'en')).toMatch(/belongs to the feature "Docs"/)
+    expect(mentionHint(map, 'docs/blueprints/auth.md', 'en')).toBe(null)
+    expect(mentionHint({ ...map, dir: 'Docs/blueprints' }, 'Docs/blueprints/auth.md', 'en')).toBe(null)
+  })
+
   test('a map an earlier version stored has no folder: the usual one is named', () => {
     const { dir: _dir, ...old } = MAP
     expect(featureSuggestions(old as MapData, '@au', 'en')[0]!.text).toBe('@docs/blueprints/auth.md')

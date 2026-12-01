@@ -775,6 +775,24 @@ Das Review (gpt-6.2-sol) hat keinen hohen, drei mittlere und einen niedrigen Bef
 - Befund 2, offen für 0.6.0: stehen in der dritten Spalte einer INDEX-Zeile zwei Links, nimmt das Skript den ersten und die Pane den letzten; die Pane liest ausserdem Tabellen ausserhalb des Abschnitts `## Features`. Bestand schon vor diesem Nachtrag.
 - Befund 3, bleibt: ein Slug in `edges.json`, den der INDEX nicht hat, auch ein ungültiger, lässt die Kante wegfallen, wie in 5.1 festgelegt. Das Skript schreibt solche Slugs nicht.
 
+#### Ergänzung aus dem Codex-Review des Box-Commits `9cabe07` (1. Dezember 2026)
+
+**Status: abgenommen am 1. Dezember 2026.**
+
+Das Review (gpt-6.2-sol) hat keinen hohen, zwei mittlere und drei niedrige Befunde geliefert; der Nutzer hat entschieden: „Wie empfohlen“ (Befund 1 und 4 beheben, den Satz aus Befund 5 präzisieren, Befund 3 als offenen Punkt, Befund 2 als Grenze).
+
+| Nr. | Festlegung | Betrifft |
+|---|---|---|
+| N86 | Ergänzt N84: `mention.ts` nennt nur Features, deren Slug die Regel aus N85 erfüllt. Ein Feature mit einem anderen Slug (aus einer Karte, die eine ältere Fassung im Zustand abgelegt hat) bekommt keinen Vorschlag zu `@feature` und keine Hinweiszeile. Ebenso gilt ein `dir`, das nicht `docs/blueprints` in irgendeiner Gross- und Kleinschreibung ist, als fehlend: dann gilt `docs/blueprints`. | A10 |
+
+Grenze (Befund 2, angenommen): `mention.ts` prüft nicht, ob die Feature-Datei da ist oder ein Symlink ist. Ein Vorschlag nennt den Pfad; angehängt wird, was die Engine dort mit ihren gewöhnlichen Rechten findet, wie bei einem von Hand getippten `@pfad`.
+
+Offen für 0.6.0 (Befund 3): der Features-Tab des Filetree (`mods/filetree/hooks/register.tsx`) nennt weiter `docs/blueprints/<slug>.md`, auch wenn der Ordner anders geschrieben ist. Reine Anzeige, wie N46.
+
+Präzisierung (Befund 5): der Box-Test zu `Docs/blueprints` prüft, dass der vorgeschlagene Pfad im nachgebildeten Dateisystem des Tests eine Datei ist. Dass die Engine sie anhängt, prüft er nicht.
+
+Tests in der Box: einer zu N86 (Slug mit Pfad, fremdes `dir`); und die Zusicherung, dass ein erwähnter Blueprint selbst keine Hinweiszeile bekommt, läuft jetzt gegen eine Karte, in der die Blueprint-Datei einem Feature zugeordnet ist (Befund 4).
+
 Tests: der Box-Test zu `Docs/blueprints` prüft zusätzlich, dass der zu `@al` vorgeschlagene Pfad eine Datei ist, die es gibt, und dass die Hinweiszeile denselben Pfad nennt. Im Original prüft ein Test, dass `dir` die gefundene Schreibweise trägt, und einer, dass es im Regelfall `docs/blueprints` ist.
 
 ---
