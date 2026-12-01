@@ -733,6 +733,50 @@ Gegenprobe auf demselben Klon der BurgCloud: die JSON-Ausgabe ist Byte für Byte
 
 Der Test zu N82 (INDEX im Ordner über dem Repo) scheitert an der Fassung des Commits `e3cdb00` und läuft auf jedem System.
 
+### 11.23 Nachtrag 19: aus dem Codex-Review der Übernahme in die Mod Box, Commit `f05cc32` (30. November 2026)
+
+**Status: abgenommen am 30. November 2026.**
+
+Das Review (gpt-6.1-sol) hat keinen hohen und einen mittleren Befund geliefert; der Nutzer hat entschieden: „Befunde beheben“.
+
+Der Befund: die Pane findet den Blueprint-Ordner in jeder Schreibweise (N42), der gefundene Name geht danach aber verloren. Der Box-Zusatz `mention.ts` baut den Pfad einer Feature-Datei weiter aus dem festen `docs/blueprints`. Liegt der Ordner als `Docs/blueprints` auf einem Dateisystem, das Gross und Klein unterscheidet, schlägt `@alp` den Pfad `@docs/blueprints/alpha.md` vor, und die Auswahl hängt eine Datei an, die es nicht gibt. Dieselbe Angabe steht in der Hinweiszeile für eine erwähnte Code-Datei.
+
+| Nr. | Festlegung | Betrifft |
+|---|---|---|
+| N83 | `MapData` bekommt das Feld `dir: string`: der Blueprint-Ordner relativ zum Repo, mit `/` getrennt, in der Schreibweise, in der die Pane ihn gefunden hat (im Regelfall `docs/blueprints`, sonst etwa `Docs/blueprints`). Gesetzt wird es beim Laden der Karte in `hooks/register.tsx`. | 5.2 |
+| N84 | Box-Zusatz `mention.ts`: der Vorschlag zu `@feature` und die Hinweiszeile für eine erwähnte Code-Datei nennen die Feature-Datei unter `MapData.dir`. Fehlt das Feld (eine Karte, die eine ältere Fassung im Zustand abgelegt hat), gilt `docs/blueprints`. | A10 |
+
+Ort der Änderung, nach Abschnitt 1: N83 entsteht im Original-Repo `codebase-map` (`types/index.d.ts`, `hooks/register.tsx`, ein Test in `tests/map.test.ts`) und kommt mit `node tools/box.mjs update codebase-map` in die Box. N84 entsteht in der Box (`mods/codebase-map/hooks/mention.ts`, Test in `tests/codebase-map.test.ts`).
+
+N46 bleibt, wie es ist: der Hinweistext der Pane selbst nennt weiter `docs/blueprints/<slug>.md`.
+
+#### Ergänzung aus dem Codex-Review des Upstream-Commits `b36e423` (30. November 2026)
+
+**Status: abgenommen am 1. Dezember 2026.**
+
+Das Review (gpt-6.2-sol) hat keinen hohen, einen mittleren und vier niedrige Befunde geliefert; der Nutzer hat entschieden: „Wie empfohlen“ (Befund 5, Befund 3 und die Zusicherungen aus Befund 2 beheben; Befund 1 als Grenze; Befund 4 bleibt).
+
+| Nr. | Festlegung | Betrifft |
+|---|---|---|
+| N85 | Die Pane nimmt aus der INDEX-Tabelle nur Zeilen, deren Slug dieselbe Regel erfüllt wie im Skript: Buchstaben, Ziffern, Punkt, Unterstrich und Bindestrich, am Anfang ein Buchstabe oder eine Ziffer, kein Pfad, kein `..`. Eine Zeile mit einem anderen Slug (etwa `[x](./../../geheim.md)`) ist für die Pane kein Feature. Das Skript bricht bei einer solchen Zeile weiter mit einer Meldung ab; die Pane übergeht sie still. | 5.1 |
+
+Grenze zu N83 (Befund 1, angenommen): auf einem Dateisystem, das Gross und Klein nicht unterscheidet, gelingt schon der Leseversuch über `docs/blueprints/INDEX.md`, auch wenn der Ordner `Docs/Blueprints` heisst. `dir` ist dann `docs/blueprints`, nicht die Schreibweise auf der Platte. Ein Pfad daraus öffnet dort dieselbe Datei.
+
+Nicht geändert (Befund 4): `buildMap` setzt `dir` auf `docs/blueprints`, `loadMap` überschreibt es mit dem gefundenen Ordner.
+
+Tests im Original: einer zu N85; einer mit einer Karte aus einer älteren Fassung im Zustand, der nur `dir` fehlt und die deshalb neu geschrieben wird; drei geschärfte Zusicherungen (der Test zu `Docs/blueprints` verlangt `source: 'json'`, der Test zu `index.md` verlangt, dass die INDEX-Datei nur einmal gelesen wird, also nicht noch einmal als Feature-Datei, und ein neuer Fall, in dem von zwei nur in der Schreibweise verschiedenen Ordnern einer genau `docs/blueprints` heisst und gewinnt).
+
+#### Aus dem Codex-Review des Upstream-Commits `e164ebd` (1. Dezember 2026)
+
+Das Review (gpt-6.2-sol) hat keinen hohen, drei mittlere und einen niedrigen Befund geliefert, keinen zu N83; der Nutzer hat entschieden: „Wie empfohlen“ (nur Befund 4 beheben). Keine neue Festlegung.
+
+- Befund 4, behoben: der Test zur älteren Karte legt jetzt eine Karte ab, der nur `dir` fehlt, und verlangt, dass sie neu geschrieben wird.
+- Befund 1, offen für 0.6.0: die Pane liest jede `.md` im Blueprint-Ordner, auch solche, die der INDEX nicht nennt. Ist eine davon unlesbar, zeigt die Pane keine Karte. Bestand schon vor diesem Nachtrag.
+- Befund 2, offen für 0.6.0: stehen in der dritten Spalte einer INDEX-Zeile zwei Links, nimmt das Skript den ersten und die Pane den letzten; die Pane liest ausserdem Tabellen ausserhalb des Abschnitts `## Features`. Bestand schon vor diesem Nachtrag.
+- Befund 3, bleibt: ein Slug in `edges.json`, den der INDEX nicht hat, auch ein ungültiger, lässt die Kante wegfallen, wie in 5.1 festgelegt. Das Skript schreibt solche Slugs nicht.
+
+Tests: der Box-Test zu `Docs/blueprints` prüft zusätzlich, dass der zu `@al` vorgeschlagene Pfad eine Datei ist, die es gibt, und dass die Hinweiszeile denselben Pfad nennt. Im Original prüft ein Test, dass `dir` die gefundene Schreibweise trägt, und einer, dass es im Regelfall `docs/blueprints` ist.
+
 ---
 
 ## 12. Nicht Teil dieses Vertrags

@@ -222,7 +222,22 @@ describe('Codebase Map: features in the prompt', () => {
     source: 'mermaid',
     note: null,
     hasPage: false,
+    dir: 'docs/blueprints',
   } satisfies MapData
+
+  test('the blueprint is named under the folder the map found, not under a fixed one', () => {
+    const map = { ...MAP, dir: 'Docs/blueprints' }
+    expect(featureSuggestions(map, '@au', 'en')[0]!.text).toBe('@Docs/blueprints/auth.md')
+    expect(mentionHint(map, 'src/auth/login.ts', 'en')).toMatch(/Blueprint: Docs\/blueprints\/auth\.md/)
+    expect(mentionHint(map, 'src/auth/login.ts', 'de')).toMatch(/Blueprint: Docs\/blueprints\/auth\.md/)
+    expect(mentionHint(map, 'Docs/blueprints/auth.md', 'en')).toBe(null)
+  })
+
+  test('a map an earlier version stored has no folder: the usual one is named', () => {
+    const { dir: _dir, ...old } = MAP
+    expect(featureSuggestions(old as MapData, '@au', 'en')[0]!.text).toBe('@docs/blueprints/auth.md')
+    expect(mentionHint(old as MapData, 'src/auth/login.ts', 'en')).toMatch(/Blueprint: docs\/blueprints\/auth\.md/)
+  })
 
   test('@ and part of a name offers the blueprint; a path is left to the engine', () => {
     const rows = featureSuggestions(MAP, '@au', 'en')
@@ -255,5 +270,24 @@ describe('Codebase Map: features in the prompt', () => {
     const read = await $.prompt.mention({ mention: 'src/alpha/main.ts', path: '/w/src/alpha/main.ts' })
     expect(read.type).toBe('file')
     expect(read.context?.at(-1)).toMatch(/feature "Alpha"/)
+  })
+
+  // From the review of the import: on a file system that tells case apart, "@docs/blueprints/alpha.md" is no file
+  // when the folder is "Docs/blueprints".
+  test('inside the box, folder "Docs/blueprints": the offered blueprint is a file that is there', { options: { codebaseMap: true, cacheMeter: false, filetree: false } }, async ($: any, on: any) => {
+    const files: Record<string, string> = {
+      '/w/Docs/blueprints/INDEX.md': '| Feature | What | File |\n|---|---|---|\n| Alpha | first | [alpha.md](./alpha.md) |\n',
+      '/w/Docs/blueprints/alpha.md': '# Alpha\n\n## Files\n\n- `src/alpha/main.ts`\n',
+    }
+    on('prompt.autocomplete', () => ({ suggestions: [] }))
+    on('prompt.mention', () => ({ type: 'file' }))
+    on('tool.register', () => ({ value: {} }))
+    await boot($, on, [], files)
+    const typed = await $.prompt.autocomplete({ text: '@al', cursor: 3, token: '@al', start: 0 })
+    const offered = typed.suggestions.map((r: any) => r.text)
+    expect(offered).toEqual(['@Docs/blueprints/alpha.md'])
+    expect(`/w/${offered[0].slice(1)}` in files).toBe(true)
+    const read = await $.prompt.mention({ mention: 'src/alpha/main.ts', path: '/w/src/alpha/main.ts' })
+    expect(read.context?.at(-1)).toMatch(/Blueprint: Docs\/blueprints\/alpha\.md/)
   })
 })

@@ -42,12 +42,18 @@ const section = (text: string, heading: RegExp): string => {
 
 const norm = (name: string) => name.toLowerCase().replace(/[^a-z0-9äöüß]+/g, '')
 
+// Ein Slug ist ein Dateiname, kein Pfad: dieselbe Regel wie in mapper/scripts/edges.mjs. Aus Ordner und Slug wird
+// ein Pfad gebaut; "../../geheim" führte aus dem Blueprint-Ordner hinaus.
+const SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+const isSlug = (slug: string) => SLUG.test(slug) && !slug.includes('..')
+
 // Feature-Zeilen der INDEX-Tabelle: | Name | Kurzbeschreibung | [slug.md](./slug.md) |
 // Auch eingerückt: edges.mjs liest solche Zeilen, und das Pane muss dieselben Features sehen.
+// Eine Zeile mit einem Slug, der die Regel nicht erfüllt, ist kein Feature (das Skript bricht dort mit einer Meldung ab).
 export const parseIndexRows = (index: string) =>
   [...index.matchAll(/^[ \t]*\|\s*([^|\n]+?)\s*\|\s*([^|\n]*?)\s*\|[^|\n]*\]\(\.\/([^)\s]+?)\.md\)[^|\n]*\|/gm)]
     .map(([, name = '', summary = '', slug = '']) => ({ name, summary, slug }))
-    .filter(row => row.slug !== '')
+    .filter(row => isSlug(row.slug))
 
 // Kanten des Mermaid-Graphen im INDEX: A --> B heißt "A benutzt B".
 export const parseIndexEdges = (index: string, rows: { name: string; slug: string }[]) => {
@@ -238,7 +244,7 @@ export const buildMap = (index: string, features: Record<string, string>, edgesT
     file === null
       ? edgesText === null ? null : 'unreadable'
       : file.commit !== null && stamp !== null && !file.commit.startsWith(stamp) ? 'other-stand' : null
-  return { features: list, edges, source: file === null ? 'mermaid' : 'json', note, hasPage: false, confluence: parseConfluence(index) }
+  return { features: list, edges, source: file === null ? 'mermaid' : 'json', note, hasPage: false, dir: BLUEPRINT_DIR, confluence: parseConfluence(index) }
 }
 
 const slash = (path: string) => path.replace(/\\/g, '/')

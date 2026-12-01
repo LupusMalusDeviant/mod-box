@@ -98,7 +98,7 @@ const loadMap = async ($: EngineInterface, root: string, index: string, dir: str
   const isThere = await $.fs.exists(edgesPath).catch(() => null)
   const edges = isThere === false ? null : isThere === null ? '' : await $.fs.read(edgesPath).catch(() => '')
   const hasPage = await $.fs.exists(join(root, `${dir}/map.html`)).catch(() => false)
-  return { ...buildMap(index, features, edges), hasPage }
+  return { ...buildMap(index, features, edges), hasPage, dir }
 }
 
 // Hält den Verweis-Block in CLAUDE.md aktuell; .claude/CLAUDE.md nur, wenn es keine im Wurzelordner gibt.

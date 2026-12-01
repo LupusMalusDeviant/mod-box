@@ -57,6 +57,9 @@ export type MapData = {
   note: 'unreadable' | 'other-stand' | null
   // docs/blueprints/map.html liegt vor: nur dann bietet die Pane "Karte teilen" an.
   hasPage: boolean
+  // Der Blueprint-Ordner relativ zum Repo, mit "/" getrennt, in der Schreibweise, in der er gefunden wurde:
+  // im Regelfall "docs/blueprints", sonst etwa "Docs/blueprints". Wer einen Pfad dorthin nennt, nimmt ihn von hier.
+  dir: string
   confluence: MapConfluence
 }
 
